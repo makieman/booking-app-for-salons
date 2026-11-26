@@ -136,10 +136,13 @@ self.addEventListener('push', (event: PushEvent) => {
         data:     { url, sound },
       } as any);
 
-      // Notify any open windows to update in-app notification indicators
+      // Notify any open windows to update in-app notification indicators and play custom sound if visible
       const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of windowClients) {
         client.postMessage({ type: 'PUSH_NOTIFICATION_RECEIVED', id: notificationId });
+        if (!isSilentPref && (client as WindowClient).visibilityState === 'visible') {
+          client.postMessage({ type: 'PLAY_NOTIFICATION_SOUND', sound });
+        }
       }
     })()
   );

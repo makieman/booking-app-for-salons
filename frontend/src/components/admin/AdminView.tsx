@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Booking, Service, Attendant, Tenant } from '../../types';
 import * as api from '../../api/client';
 import { useTenant } from '../../hooks/useTenant';
@@ -161,18 +161,49 @@ export function AdminView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminPush.permission, adminPush.isSubscribed]);
 
-  // Load bookings on mount
+  const knownPendingIdsRef = useRef<Set<string> | null>(null);
+
+  // Load bookings on mount and poll every 30s as fallback when push isn't delivered
   useEffect(() => {
     if (!tenant) return;
-    api.getAdminBookings()
-      .then(data => {
+    let isCancelled = false;
+    let isFirst = true;
+    knownPendingIdsRef.current = null;
+
+    const load = async () => {
+      const initial = isFirst;
+      isFirst = false;
+      if (!initial && (document.visibilityState !== 'visible' || !navigator.onLine)) {
+        return;
+      }
+      try {
+        const data = await api.getAdminBookings();
+        if (isCancelled) return;
+        const pending = data.filter((b: Booking) => b.status === 'pending');
         setAllTenantBookings(data);
-        setPendingBookings(data.filter((b: Booking) => b.status === 'pending'));
+        setPendingBookings(pending);
         setConfirmedBookings(data.filter((b: Booking) => b.status === 'confirmed'));
-      })
-      .catch(err => {
+
+        const ids = new Set<string>(pending.map((b: Booking) => b._id));
+        if (knownPendingIdsRef.current && pending.some((b: Booking) => !knownPendingIdsRef.current!.has(b._id))) {
+          playNotificationSound(localStorage.getItem('soundPreference') || 'chime');
+          triggerToast('New booking request received', 'success');
+        }
+        knownPendingIdsRef.current = ids;
+      } catch (err) {
         console.error('[AdminView] Failed to load bookings:', err);
-      });
+      }
+    };
+
+    void load();
+    const interval = setInterval(() => {
+      void load();
+    }, 30_000);
+
+    return () => {
+      isCancelled = true;
+      clearInterval(interval);
+    };
   }, [tenant?._id]);
 
   // Load services on mount
