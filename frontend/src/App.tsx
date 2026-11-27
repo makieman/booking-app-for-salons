@@ -6,6 +6,7 @@ import * as api from './api/client';
 import { InstallPrompt } from './components/InstallPrompt';
 import { NotificationPrompt } from './components/NotificationPrompt';
 import { NotificationCenter } from './components/NotificationCenter';
+import { NotificationsPage } from './components/NotificationsPage';
 import { useAdminPushNotifications } from './hooks/useAdminPushNotifications';
 import { useAttendantPushNotifications } from './hooks/useAttendantPushNotifications';
 import { useNotificationSound } from './hooks/useNotificationSound';
@@ -55,7 +56,7 @@ export default function App() {
   }, []);
 
   // ── Tenant Context and Routing ──────────────────────────────────────────
-  const { tenant, loading: tenantLoading, error: tenantError, tenantSlug, viewMode, bookingRef, navigate, setTenant } = useTenant();
+  const { tenant, loading: tenantLoading, error: tenantError, tenantSlug, viewMode, bookingRef, queryParams, navigate, setTenant } = useTenant();
 
   // ── Owner Token Session ──────────────────────────────────────────────────
   const [ownerToken, setOwnerToken] = useState<string | null>(localStorage.getItem('ownerToken'));
@@ -472,7 +473,7 @@ export default function App() {
         if (payload.exp * 1000 > Date.now()) {
           setOwnerToken(ownerTok);
           api.setApiAuthToken(ownerTok);
-          if (viewMode === 'admin') {
+          if (viewMode === 'admin' || viewMode === 'notifications') {
             setUserMode('owner');
           }
         } else {
@@ -1297,7 +1298,7 @@ export default function App() {
   try {
     return (
       <MotionConfig reducedMotion="user">
-      <div className={`min-h-screen ${viewMode === 'admin' && ownerToken ? 'w-full lg:max-w-none' : 'max-w-lg'} mx-auto bg-brand-white relative flex flex-col font-sans tracking-tight`}>
+      <div className={`min-h-screen ${viewMode === 'admin' && ownerToken ? 'w-full lg:max-w-none' : viewMode === 'notifications' ? 'max-w-2xl' : 'max-w-lg'} mx-auto bg-brand-white relative flex flex-col font-sans tracking-tight`}>
         <AnimatePresence>
           {apiError && (
             <motion.div
@@ -1520,6 +1521,9 @@ export default function App() {
             )}
             <NotificationCenter
               onNavigate={handleNotificationNavigate}
+              onOpenDedicated={(notificationId) =>
+                navigate('notifications', tenantSlug || undefined, notificationId ? { id: notificationId } : undefined)
+              }
               token={userMode === 'owner' ? (ownerToken || undefined) : userMode === 'attendant' ? (attendantSession?.token || undefined) : undefined}
               ownerPin={userMode === 'owner' ? ownerSessionPin : undefined}
             />
@@ -1572,7 +1576,21 @@ export default function App() {
         </header>
 
         <main className="flex-1 flex flex-col">
-          {viewMode === 'admin' ? (
+          {viewMode === 'notifications' ? (
+            <NotificationsPage
+              token={userMode === 'owner' ? (ownerToken || undefined) : userMode === 'attendant' ? (attendantSession?.token || undefined) : undefined}
+              ownerPin={userMode === 'owner' ? ownerSessionPin : undefined}
+              selectedId={queryParams.get('id')}
+              salonName={tenant?.name}
+              backLabel={userMode === 'owner' ? 'Back to Admin' : userMode === 'attendant' ? 'Back to Schedule' : 'Back to Salon'}
+              onBack={() => {
+                if (userMode === 'owner') navigate('admin', tenantSlug || undefined);
+                else if (userMode === 'attendant') navigate('staff', tenantSlug || undefined);
+                else navigate('customer', tenantSlug || undefined);
+              }}
+              onNavigate={handleNotificationNavigate}
+            />
+          ) : viewMode === 'admin' ? (
             ownerToken ? (
               <AdminView bookings={bookings} ownerPin={ownerSessionPin} ownerToken={ownerToken} triggerToast={triggerToast} />
             ) : (

@@ -170,10 +170,13 @@ export function AdminView({
     let isFirst = true;
     knownPendingIdsRef.current = null;
 
-    const load = async () => {
+    const load = async (opts?: { silent?: boolean }) => {
       const initial = isFirst;
       isFirst = false;
-      if (!initial && (document.visibilityState !== 'visible' || !navigator.onLine)) {
+      if (!navigator.onLine) {
+        return;
+      }
+      if (!initial && !opts?.silent && document.visibilityState !== 'visible') {
         return;
       }
       try {
@@ -185,7 +188,7 @@ export function AdminView({
         setConfirmedBookings(data.filter((b: Booking) => b.status === 'confirmed'));
 
         const ids = new Set<string>(pending.map((b: Booking) => b._id));
-        if (knownPendingIdsRef.current && pending.some((b: Booking) => !knownPendingIdsRef.current!.has(b._id))) {
+        if (!opts?.silent && knownPendingIdsRef.current && pending.some((b: Booking) => !knownPendingIdsRef.current!.has(b._id))) {
           playNotificationSound(localStorage.getItem('soundPreference') || 'chime');
           triggerToast('New booking request received', 'success');
         }
@@ -195,6 +198,16 @@ export function AdminView({
       }
     };
 
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'PUSH_NOTIFICATION_RECEIVED') {
+        void load({ silent: true });
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
     void load();
     const interval = setInterval(() => {
       void load();
@@ -203,6 +216,9 @@ export function AdminView({
     return () => {
       isCancelled = true;
       clearInterval(interval);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
     };
   }, [tenant?._id]);
 
@@ -363,6 +379,7 @@ export function AdminView({
     if (newBooking.status === 'confirmed') {
       setConfirmedBookings(prev => [newBooking, ...prev]);
     } else if (newBooking.status === 'pending') {
+      knownPendingIdsRef.current?.add(newBooking._id);
       setPendingBookings(prev => [newBooking, ...prev]);
     }
   };
@@ -381,6 +398,7 @@ export function AdminView({
         onDismissPushBanner={handleDismissPushBanner}
         onEnablePushFromBanner={handleEnablePushFromBanner}
         onOpenSearch={() => setIsSearchOpen(true)}
+        onOpenNotifications={() => navigate('notifications', tenantSlug || undefined)}
       >
         {activeTab === 'dashboard' && (
           <AdminDashboardTab

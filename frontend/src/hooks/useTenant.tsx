@@ -7,12 +7,12 @@ interface TenantContextProps {
   loading: boolean;
   error: string | null;
   tenantSlug: string | null;
-  viewMode: 'customer' | 'admin' | 'staff' | 'register' | 'select';
+  viewMode: 'customer' | 'admin' | 'staff' | 'notifications' | 'register' | 'select';
   bookingRef: string | null;
   queryParams: URLSearchParams;
   setTenant: (tenant: Tenant | null) => void;
   navigate: (
-    view: 'customer' | 'admin' | 'staff' | 'register' | 'select',
+    view: 'customer' | 'admin' | 'staff' | 'notifications' | 'register' | 'select',
     newSlug?: string,
     params?: Record<string, string>
   ) => void;
@@ -55,6 +55,11 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { slug: storedSlug, view: 'customer' as const, bookingRef, queryParams };
     }
 
+    if (first === 'notifications') {
+      const storedSlug = localStorage.getItem('lastTenantSlug') || 'flo-sisterlocks';
+      return { slug: storedSlug, view: 'notifications' as const, bookingRef, queryParams };
+    }
+
     if (first === 'admin' || first === 'owner') {
       const storedSlug = localStorage.getItem('ownerTenantSlug') || localStorage.getItem('lastTenantSlug') || 'flo-sisterlocks';
       return { slug: storedSlug, view: 'admin' as const, bookingRef, queryParams };
@@ -65,10 +70,14 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { slug: storedSlug, view: 'staff' as const, bookingRef, queryParams };
     }
 
-    // Check nested routes: e.g. /:slug/admin, /:slug/staff
+    // Check nested routes: e.g. /:slug/admin, /:slug/staff, /:slug/notifications
     const slug = first;
     if (segments.length > 1) {
       const sub = segments[1];
+      if (sub === 'notifications') {
+        localStorage.setItem('lastTenantSlug', slug);
+        return { slug, view: 'notifications' as const, bookingRef, queryParams };
+      }
       if (sub === 'admin' || sub === 'owner') {
         localStorage.setItem('ownerTenantSlug', slug);
         return { slug, view: 'admin' as const, bookingRef, queryParams };
@@ -153,7 +162,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [route.slug]);
 
   const navigate = (
-    view: 'customer' | 'admin' | 'staff' | 'register' | 'select',
+    view: 'customer' | 'admin' | 'staff' | 'notifications' | 'register' | 'select',
     newSlug?: string,
     params?: Record<string, string>
   ) => {
@@ -172,6 +181,8 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       path = slug ? `/${slug}/admin` : '/admin';
     } else if (view === 'staff') {
       path = slug ? `/${slug}/staff` : '/staff';
+    } else if (view === 'notifications') {
+      path = slug && slug !== 'flo-sisterlocks' ? `/${slug}/notifications` : '/notifications';
     } else if (slug && slug !== 'flo-sisterlocks' && view === 'customer') {
       path = `/${slug}`;
     } else {

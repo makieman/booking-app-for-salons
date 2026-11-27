@@ -18,13 +18,13 @@ import { useInAppNotifications } from '../hooks/useInAppNotifications';
 
 interface NotificationCenterProps {
   onNavigate?: (url: string) => void;
-  onOpenDedicated?: () => void;
+  onOpenDedicated?: (notificationId?: string) => void;
   token?: string;
   ownerPin?: string;
 }
 
 /** Helper to clean leading emojis and determine notification category & luxury styling */
-function getNotificationMeta(rawTitle: string, body: string) {
+export function getNotificationMeta(rawTitle: string, body: string) {
   const cleanTitle = (rawTitle || '')
     .replace(/^[\p{Emoji}\u200d\uFE0F\s]+/gu, '')
     .trim() || rawTitle;
@@ -81,7 +81,7 @@ function getNotificationMeta(rawTitle: string, body: string) {
 }
 
 /** Humanizes raw ISO dates (YYYY-MM-DD) and 24h times inside notification text */
-function humanizeNotificationBody(body: string): string {
+export function humanizeNotificationBody(body: string): string {
   if (!body) return '';
 
   // Clean leading emojis that may have been baked into body
@@ -114,6 +114,21 @@ function humanizeNotificationBody(body: string): string {
   return text;
 }
 
+export function formatNotificationTime(timestamp: number): string {
+  const diff = Date.now() - timestamp;
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return new Date(timestamp).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export function NotificationCenter({ onNavigate, onOpenDedicated, token, ownerPin }: NotificationCenterProps) {
   const {
     notifications,
@@ -123,6 +138,7 @@ export function NotificationCenter({ onNavigate, onOpenDedicated, token, ownerPi
     markAllAsRead,
     deleteNotification,
     clearAll,
+    refresh,
   } = useInAppNotifications({ token, ownerPin });
 
   const [isOpen, setIsOpen] = useState(false);
@@ -154,23 +170,11 @@ export function NotificationCenter({ onNavigate, onOpenDedicated, token, ownerPi
     }
   }, [isOpen]);
 
-  const formatTime = (timestamp: number): string => {
-    const diff = Date.now() - timestamp;
-    const mins = Math.floor(diff / 60000);
-    if (mins < 1) return 'Just now';
-    if (mins < 60) return `${mins}m ago`;
-    const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours}h ago`;
-    return new Date(timestamp).toLocaleDateString('en-GB', {
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  };
+  // Show the latest 6 notifications inside the compact popup; the rest live in the dedicated page
+  const visibleNotifications = notifications.slice(0, 6);
 
-  // Group notifications into Today vs Earlier
-  const grouped = notifications.reduce(
+  // Group popup notifications into Today vs Earlier
+  const grouped = visibleNotifications.reduce(
     (acc, item) => {
       const isToday = new Date(item.timestamp).toDateString() === new Date().toDateString();
       const groupKey = isToday ? 'Today' : 'Earlier';
@@ -304,7 +308,9 @@ export function NotificationCenter({ onNavigate, onOpenDedicated, token, ownerPi
                         key={notification.id}
                         onClick={() => {
                           markAsRead(notification.id);
-                          if (onNavigate && notification.url) {
+                          if (onOpenDedicated) {
+                            onOpenDedicated(notification.id);
+                          } else if (onNavigate && notification.url) {
                             onNavigate(notification.url);
                           }
                           setIsOpen(false);
@@ -333,7 +339,7 @@ export function NotificationCenter({ onNavigate, onOpenDedicated, token, ownerPi
                             </span>
                             <span className="text-[11px] text-[#6E655F]/80 flex items-center gap-1 ml-auto">
                               <Clock size={10} />
-                              {formatTime(notification.timestamp)}
+                              {formatNotificationTime(notification.timestamp)}
                             </span>
                           </div>
 
@@ -386,7 +392,11 @@ export function NotificationCenter({ onNavigate, onOpenDedicated, token, ownerPi
             }}
             className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#C4466F] hover:text-[#A83257] transition-colors cursor-pointer"
           >
-            <span>View Full Hub</span>
+            <span>
+              {notifications.length > 6
+                ? `View All (${notifications.length})`
+                : 'View All Notifications'}
+            </span>
             <ChevronRight size={13} />
           </button>
         </div>
@@ -399,7 +409,11 @@ export function NotificationCenter({ onNavigate, onOpenDedicated, token, ownerPi
       {/* Bell Trigger */}
       <button
         type="button"
-        onClick={() => setIsOpen(!isOpen)}
+        onClick={() => {
+          const next = !isOpen;
+          setIsOpen(next);
+          if (next) void refresh();
+        }}
         title="View Notifications"
         aria-label="View Notifications"
         className={`relative p-3 rounded-full transition-all duration-300 border cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center ${

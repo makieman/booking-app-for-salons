@@ -24,7 +24,7 @@ export function getEffectiveTenantSlug(): string | null {
     const segments = pathname.split('/').filter(Boolean);
     if (
       segments.length > 0 &&
-      !['select', 'register', 'admin', 'staff', 'owner', 'attendant', 'api'].includes(segments[0])
+      !['select', 'register', 'admin', 'staff', 'owner', 'attendant', 'notifications', 'api'].includes(segments[0])
     ) {
       return segments[0];
     }

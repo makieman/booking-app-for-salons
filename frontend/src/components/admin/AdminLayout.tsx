@@ -41,6 +41,7 @@ interface AdminLayoutProps {
   onDismissPushBanner: () => void;
   onEnablePushFromBanner: () => void;
   onOpenSearch?: () => void;
+  onOpenNotifications?: () => void;
   children: React.ReactNode;
 }
 
@@ -56,6 +57,7 @@ export function AdminLayout({
   onDismissPushBanner,
   onEnablePushFromBanner,
   onOpenSearch,
+  onOpenNotifications,
   children,
 }: AdminLayoutProps) {
   const tabs: AdminTabConfig[] = [
@@ -180,7 +182,7 @@ export function AdminLayout({
                     <button
                       type="button"
                       disabled={adminPush.soundPreference === 'silent'}
-                      onClick={() => playNotificationSound(adminPush.soundPreference)}
+                      onClick={() => playNotificationSound(adminPush.soundPreference, { force: true })}
                       title="Test sound"
                       className="py-1 px-2 text-[10px] font-bold uppercase tracking-wider bg-white border border-brand-gray-200 hover:border-brand-black hover:text-brand-black text-brand-gray-600 rounded-lg flex items-center gap-1 transition-all disabled:opacity-40 cursor-pointer"
                     >
@@ -197,6 +199,16 @@ export function AdminLayout({
           )}
 
           {/* Action Links */}
+          {onOpenNotifications && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-bold uppercase tracking-wider text-brand-gray-600 hover:text-brand-black hover:bg-brand-gray-100/60 rounded-xl transition-all cursor-pointer"
+            >
+              <Bell size={14} />
+              <span>Notifications</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onBackToSalon}
