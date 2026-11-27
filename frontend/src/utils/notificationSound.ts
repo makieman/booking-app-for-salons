@@ -105,14 +105,14 @@ if (typeof window !== 'undefined') {
  * Plays the chosen notification sound preference via Web Audio (with HTMLAudioElement fallback).
  * Ignores 'silent', falls back to 'default', throttles rapid duplicates, and never throws.
  */
-export async function playNotificationSound(pref?: string): Promise<void> {
+export async function playNotificationSound(pref?: string, options?: { force?: boolean }): Promise<void> {
   try {
     if (!pref || pref === 'silent' || typeof window === 'undefined') {
       return;
     }
 
     const now = Date.now();
-    if (now - lastPlayedAt < 2000) {
+    if (!options?.force && now - lastPlayedAt < 2000) {
       return;
     }
     lastPlayedAt = now;

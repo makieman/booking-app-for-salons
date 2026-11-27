@@ -28,6 +28,10 @@ export default defineConfig({
         'android-chrome-512x512.png',
         'logo-transparent.png',
         'logo-bg.jpg',
+        'sounds/default.mp3',
+        'sounds/chime.mp3',
+        'sounds/bell.mp3',
+        'sounds/ding.mp3',
       ],
       manifest: {
         name: 'Flo Sisterlocks',
