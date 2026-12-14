@@ -28,8 +28,10 @@ import { generateUniqueBookingReference } from './bookingController';
  */
 export const getAdminBookings = async (req: Request, res: Response) => {
   try {
-    const { status, attendantId, date, startDate, endDate, search, page, limit } = req.query;
+    const { status, attendantId, date, startDate, endDate, search, page, limit, all } = req.query;
     const query: Record<string, unknown> = { tenantId: req.tenant!._id };
+
+    const isPendingFilter = typeof status === 'string' && status.trim() === 'pending';
 
     if (status && typeof status === 'string' && status !== 'all') {
       query.status = status.trim();
@@ -46,6 +48,13 @@ export const getAdminBookings = async (req: Request, res: Response) => {
       if (Object.keys(dateRange).length > 0) {
         query.date = dateRange;
       }
+    } else if (!search && all !== 'true' && !isPendingFilter) {
+      // Default 90-day operational window (-30d..+60d) prevents unbounded historical scans
+      const now = DateTime.now().setZone(req.tenant?.timezone || 'Africa/Nairobi');
+      query.date = {
+        $gte: now.minus({ days: 30 }).toISODate()!,
+        $lte: now.plus({ days: 60 }).toISODate()!,
+      };
     }
 
     if (search && typeof search === 'string' && search.trim()) {
@@ -58,10 +67,10 @@ export const getAdminBookings = async (req: Request, res: Response) => {
       ];
     }
 
-    // Optional pagination
+    // Optional pagination (default page size: 30)
     if (page !== undefined || limit !== undefined) {
       const pageNum = Math.max(1, parseInt(page as string, 10) || 1);
-      const limitNum = Math.min(200, Math.max(1, parseInt(limit as string, 10) || 50));
+      const limitNum = Math.min(200, Math.max(1, parseInt(limit as string, 10) || 30));
       const skip = (pageNum - 1) * limitNum;
 
       const [bookings, totalCount] = await Promise.all([
@@ -70,7 +79,8 @@ export const getAdminBookings = async (req: Request, res: Response) => {
           .populate('attendantId', 'name')
           .sort({ date: -1, startTime: -1 })
           .skip(skip)
-          .limit(limitNum),
+          .limit(limitNum)
+          .lean(),
         Booking.countDocuments(query),
       ]);
 
@@ -81,15 +91,17 @@ export const getAdminBookings = async (req: Request, res: Response) => {
           page: pageNum,
           limit: limitNum,
           pages: Math.ceil(totalCount / limitNum),
+          hasMore: pageNum * limitNum < totalCount,
         },
       });
     }
 
-    // Default unpaginated query (for full local in-memory synchronization)
+    // Default unpaginated query (bounded by default -30d..+60d window unless `all=true`)
     const bookings = await Booking.find(query)
       .populate('serviceId')
       .populate('attendantId', 'name')
-      .sort({ date: -1, startTime: -1 });
+      .sort({ date: -1, startTime: -1 })
+      .lean();
 
     res.json(bookings);
   } catch (error) {

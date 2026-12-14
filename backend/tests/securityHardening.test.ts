@@ -3,6 +3,7 @@ process.env.NODE_ENV = 'test';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { DateTime } from 'luxon';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -508,6 +509,114 @@ describe('Security Hardening & Privacy Tests', () => {
       });
       assert.strictEqual(res.status, 200);
       assert.strictEqual(res.headers.get('access-control-allow-origin'), null);
+    });
+  });
+
+  // ── 8. ADMIN BOOKINGS PAGINATION & DEFAULT 30D/60D WINDOW ──────────────────
+  describe('8. Admin bookings pagination & default 30d/60d window', () => {
+    before(async () => {
+      await Booking.deleteMany({ tenantId: testTenant._id });
+      const now = DateTime.now().setZone(testTenant.timezone || 'Africa/Nairobi');
+      const oldDate = now.minus({ days: 90 }).toISODate()!;
+      const futureDate = now.plus({ days: 15 }).toISODate()!;
+      const farFutureDate = now.plus({ days: 95 }).toISODate()!;
+
+      await Booking.create([
+        {
+          tenantId: testTenant._id,
+          reference: 'WIN-OLD90',
+          customerName: 'Historical Client',
+          phone: '+254700000001',
+          serviceId: testService._id,
+          attendantId: attendant1._id,
+          date: oldDate,
+          startTime: '10:00',
+          endTime: '11:00',
+          status: 'confirmed',
+        },
+        {
+          tenantId: testTenant._id,
+          reference: 'WIN-PEND90',
+          customerName: 'Old Pending Client',
+          phone: '+254700000002',
+          serviceId: testService._id,
+          attendantId: attendant1._id,
+          date: oldDate,
+          startTime: '11:00',
+          endTime: '12:00',
+          status: 'pending',
+        },
+        {
+          tenantId: testTenant._id,
+          reference: 'WIN-NEAR15',
+          customerName: 'Upcoming Client',
+          phone: '+254700000003',
+          serviceId: testService._id,
+          attendantId: attendant1._id,
+          date: futureDate,
+          startTime: '12:00',
+          endTime: '13:00',
+          status: 'confirmed',
+        },
+        {
+          tenantId: testTenant._id,
+          reference: 'WIN-FAR95',
+          customerName: 'Far Future Client',
+          phone: '+254700000004',
+          serviceId: testService._id,
+          attendantId: attendant1._id,
+          date: farFutureDate,
+          startTime: '14:00',
+          endTime: '15:00',
+          status: 'confirmed',
+        },
+      ]);
+    });
+
+    it('defaults pagination limit to 30 and returns hasMore within the -30d..+60d window', async () => {
+      const res = await fetch(`${baseUrl}/api/admin/bookings?page=1`, {
+        headers: {
+          'Authorization': `Bearer ${ownerToken}`,
+          'X-Tenant-Slug': testTenant.slug,
+        },
+      });
+      assert.strictEqual(res.status, 200);
+      const body = (await res.json()) as any;
+      assert.strictEqual(body.pagination.limit, 30);
+      assert.strictEqual(body.pagination.page, 1);
+      assert.strictEqual(body.pagination.hasMore, false);
+      assert.ok(Array.isArray(body.bookings));
+      const refs = body.bookings.map((b: any) => b.reference);
+      assert.ok(refs.includes('WIN-NEAR15'), 'Upcoming +15d booking should be inside default window');
+      assert.ok(!refs.includes('WIN-OLD90'), '-90d confirmed booking should be excluded from default window');
+      assert.ok(!refs.includes('WIN-FAR95'), '+95d confirmed booking should be excluded from default window');
+    });
+
+    it('keeps status=pending and search queries unfiltered by the -30d..+60d window', async () => {
+      const [pendingRes, searchRes] = await Promise.all([
+        fetch(`${baseUrl}/api/admin/bookings?status=pending&page=1`, {
+          headers: {
+            'Authorization': `Bearer ${ownerToken}`,
+            'X-Tenant-Slug': testTenant.slug,
+          },
+        }),
+        fetch(`${baseUrl}/api/admin/bookings?search=WIN-OLD90&page=1`, {
+          headers: {
+            'Authorization': `Bearer ${ownerToken}`,
+            'X-Tenant-Slug': testTenant.slug,
+          },
+        }),
+      ]);
+
+      assert.strictEqual(pendingRes.status, 200);
+      assert.strictEqual(searchRes.status, 200);
+
+      const pendingBody = (await pendingRes.json()) as any;
+      const searchBody = (await searchRes.json()) as any;
+
+      assert.strictEqual(pendingBody.pagination.limit, 30);
+      assert.ok(pendingBody.bookings.some((b: any) => b.reference === 'WIN-PEND90'), 'Older pending booking must remain visible');
+      assert.ok(searchBody.bookings.some((b: any) => b.reference === 'WIN-OLD90'), 'Search must find historical bookings');
     });
   });
 });
