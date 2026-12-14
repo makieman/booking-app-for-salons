@@ -296,6 +296,20 @@ export interface AdminBookingFilters {
   search?: string;
   page?: number;
   limit?: number;
+  all?: boolean;
+}
+
+export interface AdminBookingsPagination {
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+  hasMore: boolean;
+}
+
+export interface AdminBookingsPaginatedResponse {
+  bookings: Booking[];
+  pagination: AdminBookingsPagination;
 }
 
 /**
@@ -316,6 +330,7 @@ export async function getAdminBookings(filters?: string | AdminBookingFilters, a
     if (filters.search) params.set('search', filters.search);
     if (filters.page) params.set('page', String(filters.page));
     if (filters.limit) params.set('limit', String(filters.limit));
+    if (filters.all) params.set('all', 'true');
   }
   const url = params.toString()
     ? `${API_BASE}/admin/bookings?${params}`
@@ -323,6 +338,41 @@ export async function getAdminBookings(filters?: string | AdminBookingFilters, a
   const res = await fetch(url);
   if (!res.ok) throw new Error('Failed to fetch admin bookings');
   return res.json();
+}
+
+/**
+ * Admin: Fetches a paginated batch of bookings (defaults to page 1, limit 30).
+ */
+export async function getAdminBookingsPaginated(
+  filters: AdminBookingFilters = {}
+): Promise<AdminBookingsPaginatedResponse> {
+  const page = filters.page ?? 1;
+  const limit = filters.limit ?? 30;
+  const data = await getAdminBookings({ ...filters, page, limit });
+  if (Array.isArray(data)) {
+    return {
+      bookings: data,
+      pagination: {
+        total: data.length,
+        page,
+        limit,
+        pages: data.length > 0 ? 1 : 0,
+        hasMore: false,
+      },
+    };
+  }
+  const bookings = Array.isArray(data?.bookings) ? data.bookings : [];
+  const p = data?.pagination;
+  return {
+    bookings,
+    pagination: {
+      total: p?.total ?? bookings.length,
+      page: p?.page ?? page,
+      limit: p?.limit ?? limit,
+      pages: p?.pages ?? 0,
+      hasMore: typeof p?.hasMore === 'boolean' ? p.hasMore : page * limit < (p?.total ?? bookings.length),
+    },
+  };
 }
 
 export interface AdminCreateBookingPayload {

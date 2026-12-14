@@ -1,6 +1,7 @@
 import React from 'react';
 import { SalonDashboard } from '../SalonDashboard';
 import { Booking, Service } from '../../types';
+import { AdminBookingsPagination } from '../../api/client';
 import { AdminTabKey } from './AdminLayout';
 
 interface AdminDashboardTabProps {
@@ -9,6 +10,9 @@ interface AdminDashboardTabProps {
   services: Service[];
   todayBookings: Booking[];
   onNavigateTab: (tab: AdminTabKey) => void;
+  pagination?: AdminBookingsPagination | null;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
 export function AdminDashboardTab({
@@ -17,6 +21,9 @@ export function AdminDashboardTab({
   services,
   todayBookings,
   onNavigateTab,
+  pagination,
+  loadingMore,
+  onLoadMore,
 }: AdminDashboardTabProps) {
   return (
     <div className="space-y-6">
@@ -26,6 +33,9 @@ export function AdminDashboardTab({
         onNavigateTab={onNavigateTab}
         services={services}
         todayBookings={todayBookings}
+        pagination={pagination}
+        loadingMore={loadingMore}
+        onLoadMore={onLoadMore}
       />
     </div>
   );

@@ -14,6 +14,30 @@ import { AdminStaffTab } from './AdminStaffTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
 import { AdminSearchModal } from './AdminSearchModal';
 
+function shiftYmd(ymd: string, days: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function mergeBookingsById(existing: Booking[], incoming: Booking[]): Booking[] {
+  const map = new Map<string, Booking>();
+  for (const b of existing) {
+    if (b?._id) map.set(b._id, b);
+  }
+  for (const b of incoming) {
+    if (b?._id) map.set(b._id, b);
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const dateCmp = (b.date || '').localeCompare(a.date || '');
+    if (dateCmp !== 0) return dateCmp;
+    return (b.startTime || '').localeCompare(a.startTime || '');
+  });
+}
+
 interface AdminViewProps {
   bookings: Booking[];
   ownerPin?: string;
@@ -113,6 +137,10 @@ export function AdminView({
   const [allTenantBookings, setAllTenantBookings] = useState<Booking[]>(initialBookings);
   const [pendingBookings, setPendingBookings] = useState<Booking[]>([]);
   const [confirmedBookings, setConfirmedBookings] = useState<Booking[]>(initialBookings);
+  const [bookingsPagination, setBookingsPagination] = useState<api.AdminBookingsPagination | null>(null);
+  const [pendingPagination, setPendingPagination] = useState<api.AdminBookingsPagination | null>(null);
+  const [loadingMoreBookings, setLoadingMoreBookings] = useState(false);
+  const [loadingMorePending, setLoadingMorePending] = useState(false);
   const [services, setServices] = useState<Service[]>([]);
   const [attendants, setAttendants] = useState<Attendant[]>([]);
 
@@ -162,45 +190,100 @@ export function AdminView({
   }, [adminPush.permission, adminPush.isSubscribed]);
 
   const knownPendingIdsRef = useRef<Set<string> | null>(null);
+  const todayWindowDate = getTodayDateString();
+  const windowStartDate = shiftYmd(todayWindowDate, -30);
+  const windowEndDate = shiftYmd(todayWindowDate, 60);
 
-  // Load bookings on mount and poll every 30s as fallback when push isn't delivered
+  // Load bounded paginated bookings on mount (-30d..+60d, limit 30) and poll ONLY pending bookings every 30s
   useEffect(() => {
     if (!tenant) return;
     let isCancelled = false;
-    let isFirst = true;
     knownPendingIdsRef.current = null;
 
-    const load = async (opts?: { silent?: boolean }) => {
-      const initial = isFirst;
-      isFirst = false;
-      if (!navigator.onLine) {
-        return;
-      }
-      if (!initial && !opts?.silent && document.visibilityState !== 'visible') {
-        return;
-      }
+    const loadInitial = async () => {
+      if (!navigator.onLine) return;
       try {
-        const data = await api.getAdminBookings();
+        const [windowRes, pendingRes] = await Promise.all([
+          api.getAdminBookingsPaginated({
+            startDate: windowStartDate,
+            endDate: windowEndDate,
+            page: 1,
+            limit: 30,
+          }),
+          api.getAdminBookingsPaginated({
+            status: 'pending',
+            page: 1,
+            limit: 30,
+          }),
+        ]);
         if (isCancelled) return;
-        const pending = data.filter((b: Booking) => b.status === 'pending');
-        setAllTenantBookings(data);
-        setPendingBookings(pending);
-        setConfirmedBookings(data.filter((b: Booking) => b.status === 'confirmed'));
 
-        const ids = new Set<string>(pending.map((b: Booking) => b._id));
-        if (!opts?.silent && knownPendingIdsRef.current && pending.some((b: Booking) => !knownPendingIdsRef.current!.has(b._id))) {
+        setAllTenantBookings(windowRes.bookings);
+        setBookingsPagination(windowRes.pagination);
+        setConfirmedBookings(windowRes.bookings.filter((b: Booking) => b.status === 'confirmed'));
+
+        setPendingBookings(pendingRes.bookings);
+        setPendingPagination(pendingRes.pagination);
+        knownPendingIdsRef.current = new Set<string>(pendingRes.bookings.map((b: Booking) => b._id));
+      } catch (err) {
+        console.error('[AdminView] Failed to load initial bookings:', err);
+      }
+    };
+
+    const pollPending = async (opts?: { silent?: boolean }) => {
+      if (!navigator.onLine) return;
+      if (!opts?.silent && document.visibilityState !== 'visible') return;
+      try {
+        const pendingRes = await api.getAdminBookingsPaginated({
+          status: 'pending',
+          page: 1,
+          limit: 30,
+        });
+        if (isCancelled) return;
+
+        setPendingBookings(pendingRes.bookings);
+        setPendingPagination(pendingRes.pagination);
+
+        const nextIds = new Set<string>(pendingRes.bookings.map((b: Booking) => b._id));
+        const hasNewPending =
+          knownPendingIdsRef.current !== null &&
+          pendingRes.bookings.some((b: Booking) => !knownPendingIdsRef.current!.has(b._id));
+
+        if (!opts?.silent && hasNewPending) {
           playNotificationSound(localStorage.getItem('soundPreference') || 'chime');
           triggerToast('New booking request received', 'success');
         }
-        knownPendingIdsRef.current = ids;
+        knownPendingIdsRef.current = nextIds;
+
+        if (hasNewPending || opts?.silent) {
+          const windowRes = await api.getAdminBookingsPaginated({
+            startDate: windowStartDate,
+            endDate: windowEndDate,
+            page: 1,
+            limit: 30,
+          });
+          if (isCancelled) return;
+          setAllTenantBookings(prev => mergeBookingsById(prev, windowRes.bookings));
+          setBookingsPagination(prev =>
+            prev
+              ? { ...prev, total: windowRes.pagination.total }
+              : windowRes.pagination
+          );
+          setConfirmedBookings(prev =>
+            mergeBookingsById(
+              prev,
+              windowRes.bookings.filter((b: Booking) => b.status === 'confirmed')
+            )
+          );
+        }
       } catch (err) {
-        console.error('[AdminView] Failed to load bookings:', err);
+        console.error('[AdminView] Failed to poll pending bookings:', err);
       }
     };
 
     const handleSwMessage = (event: MessageEvent) => {
       if (event.data?.type === 'PUSH_NOTIFICATION_RECEIVED') {
-        void load({ silent: true });
+        void pollPending({ silent: true });
       }
     };
 
@@ -208,9 +291,9 @@ export function AdminView({
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
     }
 
-    void load();
+    void loadInitial();
     const interval = setInterval(() => {
-      void load();
+      void pollPending();
     }, 30_000);
 
     return () => {
@@ -220,7 +303,7 @@ export function AdminView({
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       }
     };
-  }, [tenant?._id]);
+  }, [tenant?._id, windowStartDate, windowEndDate]);
 
   // Load services on mount
   useEffect(() => {
@@ -237,8 +320,11 @@ export function AdminView({
     if (!tenant) return;
     if (activeTab === 'pending') {
       setLoadingPending(true);
-      api.getAdminBookings('pending')
-        .then(data => setPendingBookings(data))
+      api.getAdminBookingsPaginated({ status: 'pending', page: 1, limit: 30 })
+        .then(res => {
+          setPendingBookings(res.bookings);
+          setPendingPagination(res.pagination);
+        })
         .catch(err => console.error('[AdminView] Failed to load pending bookings:', err))
         .finally(() => setLoadingPending(false));
     }
@@ -284,12 +370,24 @@ export function AdminView({
         setPendingBookings(prev => prev.filter(b => b._id !== bookingId));
       }
 
-      // Re-fetch bookings in background to ensure exact DB alignment
-      api.getAdminBookings().then(data => {
-        setAllTenantBookings(data);
-        setPendingBookings(data.filter((b: Booking) => b.status === 'pending'));
-        setConfirmedBookings(data.filter((b: Booking) => b.status === 'confirmed'));
-      }).catch(console.error);
+      // Re-fetch bounded window + pending page 1 in background for exact DB alignment
+      Promise.all([
+        api.getAdminBookingsPaginated({
+          startDate: windowStartDate,
+          endDate: windowEndDate,
+          page: 1,
+          limit: Math.min(200, Math.max(30, allTenantBookings.length)),
+        }),
+        api.getAdminBookingsPaginated({ status: 'pending', page: 1, limit: 30 }),
+      ])
+        .then(([windowRes, pendingRes]) => {
+          setAllTenantBookings(windowRes.bookings);
+          setBookingsPagination(windowRes.pagination);
+          setConfirmedBookings(windowRes.bookings.filter((b: Booking) => b.status === 'confirmed'));
+          setPendingBookings(pendingRes.bookings);
+          setPendingPagination(pendingRes.pagination);
+        })
+        .catch(console.error);
 
       triggerToast('Booking updated successfully!', 'success');
     } catch (err: any) {
@@ -384,13 +482,61 @@ export function AdminView({
     }
   };
 
+  // Load next page of bookings within the -30d..+60d window
+  const handleLoadMoreBookings = useCallback(async () => {
+    if (loadingMoreBookings || !bookingsPagination?.hasMore) return;
+    setLoadingMoreBookings(true);
+    try {
+      const nextPage = bookingsPagination.page + 1;
+      const res = await api.getAdminBookingsPaginated({
+        startDate: windowStartDate,
+        endDate: windowEndDate,
+        page: nextPage,
+        limit: 30,
+      });
+      setAllTenantBookings(prev => mergeBookingsById(prev, res.bookings));
+      setBookingsPagination(res.pagination);
+      setConfirmedBookings(prev =>
+        mergeBookingsById(
+          prev,
+          res.bookings.filter((b: Booking) => b.status === 'confirmed')
+        )
+      );
+    } catch (err) {
+      console.error('[AdminView] Failed to load more bookings:', err);
+      triggerToast('Failed to load more bookings', 'error');
+    } finally {
+      setLoadingMoreBookings(false);
+    }
+  }, [loadingMoreBookings, bookingsPagination, windowStartDate, windowEndDate, triggerToast]);
+
+  const handleLoadMorePending = useCallback(async () => {
+    if (loadingMorePending || !pendingPagination?.hasMore) return;
+    setLoadingMorePending(true);
+    try {
+      const nextPage = pendingPagination.page + 1;
+      const res = await api.getAdminBookingsPaginated({
+        status: 'pending',
+        page: nextPage,
+        limit: 30,
+      });
+      setPendingBookings(prev => mergeBookingsById(prev, res.bookings));
+      setPendingPagination(res.pagination);
+    } catch (err) {
+      console.error('[AdminView] Failed to load more pending requests:', err);
+      triggerToast('Failed to load more requests', 'error');
+    } finally {
+      setLoadingMorePending(false);
+    }
+  }, [loadingMorePending, pendingPagination, triggerToast]);
+
   return (
     <>
       <AdminLayout
         tenant={tenant}
         activeTab={activeTab}
         onTabChange={handleTabChange}
-        pendingCount={pendingBookings.length}
+        pendingCount={pendingPagination?.total ?? pendingBookings.length}
         onSignOut={handleSignOut}
         onBackToSalon={handleBackToSalon}
         adminPush={adminPush}
@@ -403,10 +549,13 @@ export function AdminView({
         {activeTab === 'dashboard' && (
           <AdminDashboardTab
             bookings={allTenantBookings}
-            pendingCount={pendingBookings.length}
+            pendingCount={pendingPagination?.total ?? pendingBookings.length}
             services={services}
             todayBookings={todayConfirmed}
             onNavigateTab={handleTabChange}
+            pagination={bookingsPagination}
+            loadingMore={loadingMoreBookings}
+            onLoadMore={handleLoadMoreBookings}
           />
         )}
 
@@ -420,6 +569,9 @@ export function AdminView({
             triggerToast={triggerToast}
             initialDate={searchSelectedDate}
             initialBookingId={searchSelectedBookingId}
+            pagination={bookingsPagination}
+            loadingMore={loadingMoreBookings}
+            onLoadMore={handleLoadMoreBookings}
           />
         )}
 
@@ -429,6 +581,9 @@ export function AdminView({
             loading={loadingPending}
             actionLoadingId={actionLoadingId}
             onStatusUpdate={handleStatusUpdate}
+            pagination={pendingPagination}
+            loadingMore={loadingMorePending}
+            onLoadMore={handleLoadMorePending}
           />
         )}
 

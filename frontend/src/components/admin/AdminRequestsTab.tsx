@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Phone, Clock, User, Scissors, Calendar, Check, X, Loader2, Search } from 'lucide-react';
 import { Booking, Service, Attendant } from '../../types';
+import { AdminBookingsPagination } from '../../api/client';
 import { formatPrice, formatPhone } from '../../utils/formatters';
 import { formatDisplayDate, formatRequestedDate } from '../../utils/dateUtils';
 
@@ -37,6 +38,9 @@ interface AdminRequestsTabProps {
   loading: boolean;
   actionLoadingId: string | null;
   onStatusUpdate: (bookingId: string, status: 'confirmed' | 'cancelled', groupBookingIds?: string[]) => Promise<void>;
+  pagination?: AdminBookingsPagination | null;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
 export function AdminRequestsTab({
@@ -44,6 +48,9 @@ export function AdminRequestsTab({
   loading,
   actionLoadingId,
   onStatusUpdate,
+  pagination,
+  loadingMore = false,
+  onLoadMore,
 }: AdminRequestsTabProps) {
   // Group segments by groupId or reference or individual _id
   const groupedRequests = useMemo(() => {
@@ -329,6 +336,24 @@ export function AdminRequestsTab({
               );
             })}
           </AnimatePresence>
+        )}
+
+        {pagination?.hasMore && onLoadMore && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white border border-brand-gray-200/80 text-xs text-brand-gray-500">
+            <span>
+              Showing <strong className="text-brand-black">{pendingBookings.length}</strong> of{' '}
+              <strong className="text-brand-black">{pagination.total}</strong> pending requests
+            </span>
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-brand-black text-white hover:bg-brand-gray-800 text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {loadingMore && <Loader2 size={13} className="animate-spin" />}
+              <span>{loadingMore ? 'Loading...' : 'Load 30 More Requests'}</span>
+            </button>
+          </div>
         )}
       </div>
     </div>

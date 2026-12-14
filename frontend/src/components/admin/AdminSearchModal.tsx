@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Search, X, Calendar, Clock, Phone, User, Scissors, ArrowRight, CheckCircle2, AlertCircle, Clock4 } from 'lucide-react';
+import { Search, X, Calendar, Clock, Phone, User, Scissors, ArrowRight, CheckCircle2, AlertCircle, Clock4, Loader2 } from 'lucide-react';
 import { Booking, Service, Attendant } from '../../types';
+import * as api from '../../api/client';
 import { formatPrice, formatPhone } from '../../utils/formatters';
 import { formatDisplayDate } from '../../utils/dateUtils';
 
@@ -19,6 +20,8 @@ export function AdminSearchModal({
   onSelectBooking,
 }: AdminSearchModalProps) {
   const [query, setQuery] = useState('');
+  const [serverResults, setServerResults] = useState<Booking[]>([]);
+  const [searchingServer, setSearchingServer] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -26,8 +29,40 @@ export function AdminSearchModal({
       setTimeout(() => inputRef.current?.focus(), 50);
     } else {
       setQuery('');
+      setServerResults([]);
+      setSearchingServer(false);
     }
   }, [isOpen]);
+
+  // Debounced server search so historical bookings outside the default 30d/60d window are searchable
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!isOpen || trimmed.length < 2) {
+      setServerResults([]);
+      setSearchingServer(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingServer(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.getAdminBookingsPaginated({ search: trimmed, page: 1, limit: 30 });
+        if (!cancelled) {
+          setServerResults(res.bookings);
+        }
+      } catch {
+        if (!cancelled) setServerResults([]);
+      } finally {
+        if (!cancelled) setSearchingServer(false);
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, query]);
 
   // Handle ESC key
   useEffect(() => {
@@ -40,25 +75,33 @@ export function AdminSearchModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Filter matches across all bookings
+  // Filter matches across local window + server search results
   const results = useMemo(() => {
     if (!query.trim()) return [];
     const q = query.toLowerCase().trim();
     const cleanQ = q.replace(/[\s\-\+]/g, '');
 
-    return bookings
-      .filter(b => {
-        const nameMatch = b.customerName?.toLowerCase().includes(q) || false;
-        const refMatch = b.reference?.toLowerCase().includes(q) || false;
-        const cleanPhone = (b.phone || '').replace(/[\s\-\+]/g, '');
-        const phoneMatch = cleanPhone.includes(cleanQ) || (b.phone || '').toLowerCase().includes(q);
-        const svcObj = typeof b.serviceId === 'object' ? (b.serviceId as Service) : null;
-        const serviceMatch = svcObj?.name?.toLowerCase().includes(q) || false;
+    const localMatches = bookings.filter(b => {
+      const nameMatch = b.customerName?.toLowerCase().includes(q) || false;
+      const refMatch = b.reference?.toLowerCase().includes(q) || false;
+      const cleanPhone = (b.phone || '').replace(/[\s\-\+]/g, '');
+      const phoneMatch = cleanPhone.includes(cleanQ) || (b.phone || '').toLowerCase().includes(q);
+      const svcObj = typeof b.serviceId === 'object' ? (b.serviceId as Service) : null;
+      const serviceMatch = svcObj?.name?.toLowerCase().includes(q) || false;
 
-        return nameMatch || refMatch || phoneMatch || serviceMatch;
-      })
-      .slice(0, 20); // Top 20 matches
-  }, [bookings, query]);
+      return nameMatch || refMatch || phoneMatch || serviceMatch;
+    });
+
+    const seen = new Set<string>();
+    const merged: Booking[] = [];
+    for (const item of [...localMatches, ...serverResults]) {
+      if (!seen.has(item._id)) {
+        seen.add(item._id);
+        merged.push(item);
+      }
+    }
+    return merged.slice(0, 30);
+  }, [bookings, serverResults, query]);
 
   if (!isOpen) return null;
 
@@ -115,7 +158,10 @@ export function AdminSearchModal({
           ) : (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-brand-gray-400">
-                <span>Matching Appointments ({results.length})</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span>Matching Appointments ({results.length})</span>
+                  {searchingServer && <Loader2 size={11} className="animate-spin text-brand-black" />}
+                </span>
                 <span>Click to view details</span>
               </div>
 

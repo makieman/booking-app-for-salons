@@ -21,6 +21,7 @@ import {
   Sparkles,
   TrendingUp,
   Plus,
+  Loader2,
 } from 'lucide-react';
 import { Booking, Service, Attendant, BookingStatus } from '../../types';
 import { formatPrice } from '../../utils/formatters';
@@ -32,7 +33,7 @@ import {
 } from '../../utils/dateUtils';
 import { BookingDetailDrawer } from './BookingDetailDrawer';
 import { AdminCreateBookingModal } from './AdminCreateBookingModal';
-import { AdminUpdateBookingPayload } from '../../api/client';
+import { AdminBookingsPagination, AdminUpdateBookingPayload } from '../../api/client';
 
 interface AdminScheduleTabProps {
   bookings: Booking[];
@@ -44,6 +45,9 @@ interface AdminScheduleTabProps {
   loading?: boolean;
   initialDate?: string | null;
   initialBookingId?: string | null;
+  pagination?: AdminBookingsPagination | null;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
 export type ScheduleScope = 'day' | 'week' | 'month';
@@ -59,6 +63,9 @@ export function AdminScheduleTab({
   loading = false,
   initialDate,
   initialBookingId,
+  pagination,
+  loadingMore = false,
+  onLoadMore,
 }: AdminScheduleTabProps) {
   const todayStr = getTodayDateString();
   const currentTime = getCurrentTimeString();
@@ -1221,6 +1228,27 @@ export function AdminScheduleTab({
               })}
             </div>
           </div>
+        </div>
+      )}
+
+      {pagination && pagination.total > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white border border-brand-gray-200/80 text-xs text-brand-gray-500">
+          <span>
+            Showing <strong className="text-brand-black">{bookings.length}</strong> of{' '}
+            <strong className="text-brand-black">{pagination.total}</strong> bookings{' '}
+            <span className="text-brand-gray-400">(Last 30 days &ndash; Next 60 days)</span>
+          </span>
+          {pagination.hasMore && onLoadMore && (
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-black text-white hover:bg-brand-gray-800 text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {loadingMore && <Loader2 size={13} className="animate-spin" />}
+              <span>{loadingMore ? 'Loading...' : 'Load 30 More'}</span>
+            </button>
+          )}
         </div>
       )}
 
