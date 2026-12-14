@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import React, { memo, useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Users, Clock, Calendar as CalendarIcon, ArrowLeft } from 'lucide-react';
 import { Service, Attendant, MultiSlotOption } from '../types';
 import * as api from '../api/client';
@@ -62,7 +62,7 @@ interface DateTimeSelectionScreenProps {
   onBack: () => void;
 }
 
-export function DateTimeSelectionScreen({
+export const DateTimeSelectionScreen = memo(function DateTimeSelectionScreen({
   selectedServices,
   selectedAttendant,
   onSelectAttendant,
@@ -676,4 +676,4 @@ export function DateTimeSelectionScreen({
       </div>
     </div>
   );
-}
+});

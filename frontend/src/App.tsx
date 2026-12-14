@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense, memo } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { Phone, CheckCircle2, ArrowLeft, Shield, LayoutDashboard, Search, X, WifiOff, Bell, BellOff, User, CircleUserRound, Clock, Lock, Unlock, Volume2, Plus, Trash2, Key, ChevronRight, ArrowUpDown, Copy, Check, MessageCircle, LogOut, Calendar, AlertCircle, Scissors, Users, Settings, UserPlus, Eye, EyeOff, ChevronDown, Loader2, Sparkles, UserCheck } from 'lucide-react';
 import { Service, Booking, BookingStep, Attendant, UserMode, AttendantSession, MAX_SERVICES, MultiSlotOption } from './types';
@@ -12,6 +12,8 @@ import { useNotificationSound } from './hooks/useNotificationSound';
 import { playNotificationSound } from './utils/notificationSound';
 import { useTenant } from './hooks/useTenant';
 import { DateTimeSelectionScreen } from './components/DateTimeSelectionScreen';
+import { ServiceSelectionStep } from './components/booking/ServiceSelectionStep';
+import { ClientDetailsStep, type ClientContactInfo } from './components/booking/ClientDetailsStep';
 import { BrandAppLoader } from './components/BrandAppLoader';
 import { getTodayDateString, formatDateInTimezone } from './utils/dateUtils';
 
@@ -232,9 +234,9 @@ export default function App() {
   // System status toast notifications (e.g., success, info, warning)
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
-  const triggerToast = (message: string, type: 'success' | 'error' = 'success') => {
+  const triggerToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
-  };
+  }, []);
 
   useEffect(() => {
     if (toast) {
@@ -256,36 +258,45 @@ export default function App() {
     else setSelectedServices([s]);
   };
 
-  const selectedAttendant = selectedServices[0] ? (serviceAttendants[selectedServices[0]._id] ?? null) : null;
-  const setSelectedAttendant = (att: Attendant | null) => {
-    if (selectedServices[0]) {
-      setServiceAttendants(prev => ({ ...prev, [selectedServices[0]._id]: att }));
-    }
-  };
+  const firstSelectedServiceId = selectedServices[0]?._id ?? null;
+  const selectedAttendant = firstSelectedServiceId ? (serviceAttendants[firstSelectedServiceId] ?? null) : null;
+  const setSelectedAttendant = useCallback(
+    (att: Attendant | null) => {
+      if (firstSelectedServiceId) {
+        setServiceAttendants(prev => ({ ...prev, [firstSelectedServiceId]: att }));
+      }
+    },
+    [firstSelectedServiceId]
+  );
 
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
   const [attendants, setAttendants] = useState<Attendant[]>([]);
   const [selectedTime, setSelectedTime] = useState<string | null>(null);
 
-  const handleToggleService = (service: Service) => {
-    setSelectedServices(prev => {
-      const exists = prev.some(s => s._id === service._id);
-      if (exists) {
-        return prev.filter(s => s._id !== service._id);
-      }
-      if (prev.length >= MAX_SERVICES) {
+  const handleToggleService = useCallback(
+    (service: Service) => {
+      let hitLimit = false;
+      setSelectedServices(prev => {
+        const exists = prev.some(s => s._id === service._id);
+        if (exists) {
+          return prev.filter(s => s._id !== service._id);
+        }
+        if (prev.length >= MAX_SERVICES) {
+          hitLimit = true;
+          return prev;
+        }
+        return [...prev, service];
+      });
+      if (hitLimit) {
         triggerToast(`You can select up to ${MAX_SERVICES} services`, 'error');
-        return prev;
       }
-      return [...prev, service];
-    });
-  };
+    },
+    [triggerToast]
+  );
 
-  const handleSwapServices = () => {
-    if (selectedServices.length === 2) {
-      setSelectedServices([selectedServices[1], selectedServices[0]]);
-    }
-  };
+  const handleSwapServices = useCallback(() => {
+    setSelectedServices(prev => (prev.length === 2 ? [prev[1], prev[0]] : prev));
+  }, []);
 
   const totalServiceDuration = useMemo(() => {
     return selectedServices.reduce((sum, s) => sum + s.duration, 0);
@@ -311,7 +322,6 @@ export default function App() {
     return { name: '', phone: '', email: '' };
   });
   const [showCustomerAccountModal, setShowCustomerAccountModal] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
   const [showNotificationPrompt, setShowNotificationPrompt] = useState(false);
 
   // Created booking (for real reference rendering on confirmation screen)
@@ -726,22 +736,34 @@ export default function App() {
     }, 100);
   };
 
-  const filteredServices = useMemo(() => {
-    return services.filter(service =>
-      service.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      service.description?.toLowerCase().includes(searchQuery.toLowerCase())
-    );
-  }, [searchQuery, services]);
+  const handleChooseTimeStep = useCallback(() => navigateStep('date'), [navigateStep]);
+  const handleBackToServiceStep = useCallback(() => navigateStep('service'), [navigateStep]);
+  const handleContinueToContactStep = useCallback(() => navigateStep('contact'), [navigateStep]);
 
-  const handleConfirmBooking = async () => {
-    if (selectedServices.length === 0 || !selectedTime || !clientInfo.name || !clientInfo.phone || !clientInfo.email || isOffline || isSubmittingBooking) return;
+  const handleConfirmBooking = useCallback(async (submittedInfo?: ClientContactInfo) => {
+    const info = submittedInfo ?? clientInfo;
+    if (
+      selectedServices.length === 0 ||
+      !selectedTime ||
+      !info.name.trim() ||
+      !info.phone.trim() ||
+      !info.email.trim() ||
+      isOffline ||
+      isSubmittingBooking
+    ) {
+      return;
+    }
+
+    if (submittedInfo) {
+      setClientInfo(submittedInfo);
+    }
 
     setIsSubmittingBooking(true);
     try {
       const newBooking = await api.createBooking({
-        customerName: clientInfo.name,
-        phone: clientInfo.phone,
-        email: clientInfo.email,
+        customerName: info.name,
+        phone: info.phone,
+        email: info.email,
         date: selectedDate,
         startTime: selectedTime,
         items: selectedServices.map(s => ({
@@ -754,9 +776,9 @@ export default function App() {
       setBookings(prev => [...prev, newBooking]);
       try {
         if (newBooking?.reference) {
-          api.saveStoredBookingRef(newBooking.reference, clientInfo.phone);
+          api.saveStoredBookingRef(newBooking.reference, info.phone);
         }
-        localStorage.setItem('customerProfile', JSON.stringify(clientInfo));
+        localStorage.setItem('customerProfile', JSON.stringify(info));
       } catch { }
       // Sync URL with ?ref=... so a page refresh immediately restores the confirmation screen
       if (newBooking?.reference) {
@@ -784,7 +806,7 @@ export default function App() {
     } finally {
       setIsSubmittingBooking(false);
     }
-  };
+  }, [clientInfo, selectedServices, selectedTime, selectedDate, serviceAttendants, isOffline, isSubmittingBooking, triggerToast]);
 
   const resetFlow = () => {
     setIsSubmittingBooking(false);
@@ -1029,10 +1051,9 @@ export default function App() {
     }
   };
 
-  const handleStepBack = () => {
-    if (activeStep === 'date') setActiveStep('service');
-    if (activeStep === 'contact') setActiveStep('date');
-  };
+  const handleStepBack = useCallback(() => {
+    setActiveStep(prev => (prev === 'contact' ? 'date' : prev === 'date' ? 'service' : prev));
+  }, []);
 
   //Lookup Handlers (requires reference + phone)
   const handleLookup = async (e: React.FormEvent) => {
@@ -1700,159 +1721,17 @@ export default function App() {
               <div className="flex-1 px-5 sm:px-8 pt-6 pb-12 overflow-x-clip">
                 <AnimatePresence mode="wait">
                   {activeStep === 'service' && (
-                    <motion.div
-                      key="service"
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -10 }}
-                      className="space-y-6"
-                    >
-                      <div className="space-y-3">
-                        <div className="relative group">
-                          <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-[#6E5660] group-focus-within:text-[#C4466F] transition-colors" size={16} />
-                          <input
-                            type="text"
-                            placeholder="Search treatments (e.g. Retightening, Styling)..."
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            aria-label="Search treatments"
-                            className="w-full bg-white/85 backdrop-blur-md border border-[#F0D5DE] rounded-2xl py-3.5 pl-11 pr-10 focus:outline-none focus:border-[#C4466F] focus:ring-2 focus:ring-[#C4466F]/15 focus:bg-white transition-all font-semibold text-sm text-[#1A1215] placeholder:text-[#6E5660]/65 shadow-2xs"
-                          />
-                          {searchQuery && (
-                            <button
-                              type="button"
-                              onClick={() => setSearchQuery('')}
-                              aria-label="Clear search"
-                              className="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full text-[#6E5660] hover:text-[#1A1215] hover:bg-[#FAF8F5]"
-                            >
-                              <X size={14} />
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Category Chips */}
-                        <div className="flex gap-1.5 sm:gap-2 overflow-x-auto scrollbar-hide py-0.5">
-                          {['All Services', 'Hair Care', 'Sisterlocks', 'Treatments'].map((cat, idx) => {
-                            const isActive = (cat === 'All Services' && !searchQuery) || (searchQuery && cat.toLowerCase().includes(searchQuery.toLowerCase()));
-                            return (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() => {
-                                  if (cat === 'All Services') setSearchQuery('');
-                                  else setSearchQuery(cat.split(' ')[0]);
-                                }}
-                                aria-pressed={Boolean(isActive)}
-                                className={`px-3 py-1 sm:px-3.5 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-all duration-200 border cursor-pointer ${isActive
-                                  ? 'bg-[#231F1D] text-white border-[#231F1D] shadow-2xs'
-                                  : 'bg-white/80 text-[#523E46] border-[#F0D5DE] hover:border-[#C4466F]/60 hover:text-[#C4466F] hover:bg-white'
-                                  }`}
-                              >
-                                {cat}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col gap-2.5 pb-28">
-                        {isLoading ? (
-                          Array.from({ length: 5 }).map((_, i) => (
-                            <ServiceSelectionCardSkeleton key={i} />
-                          ))
-                        ) : filteredServices.length > 0 ? (
-                          <>
-                            {filteredServices.map(service => {
-                              const selectedIndex = selectedServices.findIndex(s => s._id === service._id);
-                              const isSelected = selectedIndex !== -1;
-                              const selectionOrder = isSelected ? selectedIndex + 1 : null;
-                              return (
-                                <ServiceSelectionCard
-                                  key={service._id}
-                                  service={service}
-                                  isSelected={isSelected}
-                                  selectionOrder={selectionOrder}
-                                  onSelect={() => handleToggleService(service)}
-                                />
-                              );
-                            })}
-
-                            {/* Skeleton cards underneath cached top services while client internet is fetching fresh services */}
-                            {isSyncingServices && !searchQuery && (
-                              <div className="space-y-3 pt-2">
-                                <div className="flex items-center gap-2 px-1 text-[11px] font-semibold text-[#8C6D77] animate-pulse">
-                                  <Loader2 size={12} className="animate-spin text-[#C4466F]" />
-                                  <span>Loading additional services...</span>
-                                </div>
-                                {Array.from({ length: 2 }).map((_, i) => (
-                                  <ServiceSelectionCardSkeleton key={`sync-skel-${i}`} />
-                                ))}
-                              </div>
-                            )}
-                          </>
-                        ) : (
-                          <div className="py-12 px-6 text-center border border-dashed border-[#F0D5DE] rounded-2xl bg-white/80 space-y-3">
-                            <Scissors size={24} className="mx-auto text-[#C4466F]/70" />
-                            <p className="text-[#231F1D] text-sm font-serif font-bold">No treatments match &ldquo;{searchQuery}&rdquo;</p>
-                            <button
-                              type="button"
-                              onClick={() => setSearchQuery('')}
-                              className="text-xs font-bold uppercase tracking-wider text-[#C4466F] underline cursor-pointer"
-                            >
-                              Show all services
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      <AnimatePresence>
-                        {selectedServices.length > 0 && (
-                          <motion.div
-                            initial={{ opacity: 0, y: 40 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: 40 }}
-                            transition={{ type: 'spring', damping: 26, stiffness: 260 }}
-                            className="fixed bottom-0 left-0 right-0 z-40 bg-[rgba(44,34,30,0.92)] backdrop-blur-[16px] border-t border-white/12 shadow-2xl"
-                          >
-                            <div className="max-w-md mx-auto px-4 py-3 sm:py-3.5 space-y-2.5 text-white">
-                              {selectedServices.length === 2 && (
-                                <div className="flex items-center justify-between text-xs border-b border-white/12 pb-2">
-                                  <span className="text-white/85 truncate pr-2">
-                                    <strong className="text-[#E8829F]">1st:</strong> {selectedServices[0].name} ➔ <strong className="text-[#E8829F]">2nd:</strong> {selectedServices[1].name}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={handleSwapServices}
-                                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold transition-colors cursor-pointer shrink-0 text-[11px]"
-                                    title="Swap which service comes first"
-                                  >
-                                    <ArrowUpDown size={12} />
-                                    <span>Swap Order</span>
-                                  </button>
-                                </div>
-                              )}
-                              <div className="flex items-center justify-between gap-4">
-                                <div className="space-y-0.5">
-                                  <p className="text-[11px] text-white/75 uppercase tracking-wider font-bold">
-                                    {selectedServices.length === 1 ? '1 service' : '2 services'} • {Math.floor(totalServiceDuration / 60) > 0 ? `${Math.floor(totalServiceDuration / 60)}h ` : ''}{totalServiceDuration % 60 > 0 ? `${totalServiceDuration % 60}m` : ''}
-                                  </p>
-                                  <p className="text-base font-black tracking-tight text-white">
-                                    KES {totalServicePrice.toLocaleString()}
-                                  </p>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => navigateStep('date')}
-                                  className="min-h-[46px] px-7 bg-[#C4466F] text-white font-bold text-xs uppercase tracking-[0.2em] rounded-xl transition-all hover:bg-[#A83257] hover:tracking-[0.24em] active:scale-[0.98] shadow-lg shrink-0 cursor-pointer flex items-center gap-2"
-                                >
-                                  <span>Choose Time</span>
-                                  <ChevronRight size={15} />
-                                </button>
-                              </div>
-                            </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </motion.div>
+                    <ServiceSelectionStep
+                      services={services}
+                      selectedServices={selectedServices}
+                      isLoading={isLoading}
+                      isSyncingServices={isSyncingServices}
+                      totalServiceDuration={totalServiceDuration}
+                      totalServicePrice={totalServicePrice}
+                      onToggleService={handleToggleService}
+                      onSwapServices={handleSwapServices}
+                      onChooseTime={handleChooseTimeStep}
+                    />
                   )}
 
                   {activeStep === 'date' && (
@@ -1876,204 +1755,29 @@ export default function App() {
                         totalDuration={totalServiceDuration}
                         attendants={attendants}
                         isLoadingSlots={isLoadingSlots}
-                        onContinue={() => navigateStep('contact')}
-                        onBack={() => navigateStep('service')}
+                        onContinue={handleContinueToContactStep}
+                        onBack={handleBackToServiceStep}
                       />
                     </motion.div>
                   )}
 
                   {activeStep === 'contact' && (
-                    <motion.div
-                      key="contact"
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -10 }}
-                      className="space-y-6 pb-28"
-                    >
-                      {/* Top Navigation */}
-                      <div className="flex items-center justify-between">
-                        <button
-                          type="button"
-                          onClick={handleStepBack}
-                          aria-label="Go back to date and time selection"
-                          className="flex items-center gap-2 text-[#231F1D] hover:translate-x-[-3px] transition-all duration-200 min-h-[44px] -ml-2 px-2 cursor-pointer"
-                        >
-                          <ArrowLeft size={18} strokeWidth={2.5} />
-                          <span className="text-xs font-bold uppercase tracking-[0.2em]">Previous</span>
-                        </button>
-                      </div>
-
-                      <div className="space-y-1">
-                        <h1 className="text-3xl font-serif font-black tracking-tight text-[#231F1D]">
-                          Your Details
-                        </h1>
-                        <p className="text-xs text-[#6E655F] font-medium">
-                          Review your booking summary and enter where we should send your salon pass.
-                        </p>
-                      </div>
-
-                      {/* Ticket-Style Booking Summary Card with Quick Edit Links */}
-                      <section
-                        aria-label="Selected appointment summary"
-                        className="relative overflow-hidden bg-white/85 backdrop-blur-md p-5 sm:p-6 rounded-2xl border border-[rgba(240,213,222,0.85)] shadow-luxury space-y-4"
-                      >
-                        <div className="flex items-start justify-between gap-3 border-b border-[rgba(240,213,222,0.6)] pb-3.5">
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[10px] uppercase font-extrabold tracking-[0.2em] text-[#C4466F]">
-                                Appointment Summary
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => navigateStep('service')}
-                                className="text-[11px] font-bold text-[#6E655F] hover:text-[#C4466F] underline cursor-pointer"
-                              >
-                                Edit Services
-                              </button>
-                            </div>
-                            <p className="font-serif text-xl font-black leading-snug text-[#231F1D]">
-                              {selectedServices.map(s => s.name).join(' + ')}
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="text-lg font-black tracking-tight text-[#231F1D]">
-                              KES {totalServicePrice.toLocaleString()}
-                            </p>
-                            <p className="text-[11px] text-[#6E655F] font-semibold">
-                              {Math.floor(totalServiceDuration / 60) > 0 ? `${Math.floor(totalServiceDuration / 60)}h ` : ''}{totalServiceDuration % 60 > 0 ? `${totalServiceDuration % 60}m` : ''}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[#6E655F]">
-                          <div className="flex items-center gap-4 flex-wrap">
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-[#231F1D]">
-                              <Calendar size={14} className="text-[#C4466F]" />
-                              <span>{confirmationFriendlyDate || selectedDate}</span>
-                            </span>
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-[#231F1D]">
-                              <Clock size={14} className="text-[#C4466F]" />
-                              <span>{confirmationTimeRange || selectedTime}</span>
-                            </span>
-                            <span className="inline-flex items-center gap-1.5 font-medium text-[#6E655F]">
-                              <User size={14} className="text-[#C4466F]" />
-                              <span>{selectedAttendant?.name || 'Any Available Specialist'}</span>
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => navigateStep('date')}
-                            className="text-[11px] font-bold text-[#C4466F] hover:text-[#A83257] underline cursor-pointer"
-                          >
-                            Change Time
-                          </button>
-                        </div>
-                      </section>
-
-                      {/* Client Details Glass Form */}
-                      <section className="bg-white/80 backdrop-blur-md p-5 sm:p-6 rounded-2xl border border-[rgba(240,213,222,0.85)] shadow-soft space-y-5">
-                        <div className="space-y-4">
-                          <div className="space-y-1.5">
-                            <label htmlFor="booking-client-name" className="block text-xs font-bold uppercase tracking-wider text-[#523E46]">
-                              Full Name <span className="text-[#C4466F]">*</span>
-                            </label>
-                            <div className="relative">
-                              <User size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E655F]" aria-hidden="true" />
-                              <input
-                                id="booking-client-name"
-                                type="text"
-                                required
-                                autoComplete="name"
-                                placeholder="e.g. Maryann Wangechi"
-                                value={clientInfo.name}
-                                onChange={e => setClientInfo(prev => ({ ...prev, name: e.target.value }))}
-                                className="w-full bg-[#FAF8F5] border border-[#F0D5DE] rounded-xl py-3.5 pl-10 pr-4 focus:outline-none focus:border-[#C4466F] focus:ring-2 focus:ring-[#C4466F]/15 focus:bg-white transition-all font-semibold text-sm text-[#231F1D] placeholder:text-[#6E655F]/50"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <label htmlFor="booking-client-phone" className="block text-xs font-bold uppercase tracking-wider text-[#523E46]">
-                              WhatsApp / Mobile Number <span className="text-[#C4466F]">*</span>
-                            </label>
-                            <div className="relative">
-                              <Phone size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E655F]" aria-hidden="true" />
-                              <input
-                                id="booking-client-phone"
-                                type="tel"
-                                required
-                                inputMode="tel"
-                                autoComplete="tel"
-                                placeholder="e.g. 0712 345 678"
-                                value={clientInfo.phone}
-                                onChange={e => setClientInfo(prev => ({ ...prev, phone: e.target.value }))}
-                                className="w-full bg-[#FAF8F5] border border-[#F0D5DE] rounded-xl py-3.5 pl-10 pr-4 focus:outline-none focus:border-[#C4466F] focus:ring-2 focus:ring-[#C4466F]/15 focus:bg-white transition-all font-semibold text-sm text-[#231F1D] placeholder:text-[#6E655F]/50"
-                              />
-                            </div>
-                            <p className="text-[11px] text-[#6E655F] flex items-center gap-1.5 pt-0.5">
-                              <MessageCircle size={12} className="text-[#25D366] shrink-0" aria-hidden="true" />
-                              <span>Instant booking pass &amp; 24h reminder sent via WhatsApp.</span>
-                            </p>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <label htmlFor="booking-client-email" className="block text-xs font-bold uppercase tracking-wider text-[#523E46]">
-                              Email Address <span className="text-[#C4466F]">*</span>
-                            </label>
-                            <div className="relative">
-                              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E655F] text-xs font-bold" aria-hidden="true">@</span>
-                              <input
-                                id="booking-client-email"
-                                type="email"
-                                required
-                                inputMode="email"
-                                autoComplete="email"
-                                placeholder="e.g. chumba@example.com"
-                                value={clientInfo.email}
-                                onChange={e => setClientInfo(prev => ({ ...prev, email: e.target.value }))}
-                                className="w-full bg-[#FAF8F5] border border-[#F0D5DE] rounded-xl py-3.5 pl-10 pr-4 focus:outline-none focus:border-[#C4466F] focus:ring-2 focus:ring-[#C4466F]/15 focus:bg-white transition-all font-semibold text-sm text-[#231F1D] placeholder:text-[#6E655F]/50"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      </section>
-
-                      {/* Sticky Bottom Dock for Final Confirmation */}
-                      <div className="fixed bottom-0 left-0 right-0 z-40 bg-[rgba(44,34,30,0.92)] backdrop-blur-[16px] border-t border-white/12 shadow-2xl">
-                        <div className="max-w-md mx-auto px-4 py-3 sm:py-3.5 flex items-center justify-between gap-4 text-white">
-                          <div className="space-y-0.5">
-                            <p className="text-[11px] uppercase tracking-wider font-bold text-white/75">
-                              Total Due at Salon
-                            </p>
-                            <p className="text-base font-black tracking-tight text-white">
-                              KES {totalServicePrice.toLocaleString()}
-                            </p>
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={!clientInfo.name.trim() || !clientInfo.phone.trim() || !clientInfo.email.trim() || isOffline || isSubmittingBooking}
-                            onClick={handleConfirmBooking}
-                            aria-busy={isSubmittingBooking}
-                            className="min-h-[46px] px-6 bg-[#C4466F] text-white font-bold text-xs uppercase tracking-[0.18em] rounded-xl transition-all disabled:opacity-30 hover:bg-[#A83257] active:scale-[0.98] shadow-lg shrink-0 flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed"
-                          >
-                            {isOffline ? (
-                              <span>Offline</span>
-                            ) : isSubmittingBooking ? (
-                              <>
-                                <Loader2 className="w-4 h-4 animate-spin text-white shrink-0" />
-                                <span>Booking...</span>
-                              </>
-                            ) : (
-                              <>
-                                <CheckCircle2 size={15} />
-                                <span>Confirm Booking</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </motion.div>
+                    <ClientDetailsStep
+                      selectedServices={selectedServices}
+                      totalServicePrice={totalServicePrice}
+                      totalServiceDuration={totalServiceDuration}
+                      displayDate={confirmationFriendlyDate || selectedDate}
+                      displayTimeRange={confirmationTimeRange || selectedTime || ''}
+                      selectedAttendantName={selectedAttendant?.name ?? null}
+                      initialClientInfo={clientInfo}
+                      isOffline={isOffline}
+                      isSubmittingBooking={isSubmittingBooking}
+                      onClientInfoChange={setClientInfo}
+                      onBack={handleStepBack}
+                      onEditServices={handleBackToServiceStep}
+                      onEditDateTime={handleChooseTimeStep}
+                      onConfirmBooking={handleConfirmBooking}
+                    />
                   )}
 
                   {activeStep === 'confirmation' && (
@@ -2778,7 +2482,7 @@ export default function App() {
   }
 }
 
-function StepIndicator({
+const StepIndicator = memo(function StepIndicator({
   activeStep,
   onStepClick,
 }: {
@@ -2835,90 +2539,7 @@ function StepIndicator({
       })}
     </nav>
   );
-}
-
-function ServiceSelectionCardSkeleton() {
-  return (
-    <div className="flex flex-row items-center justify-between p-3.5 sm:p-4 gap-3.5 rounded-xl sm:rounded-2xl border border-[#F0D5DE] bg-white overflow-hidden animate-pulse">
-      <div className="flex-1 space-y-2">
-        <div className="h-4 w-1/2 bg-[#FCE2EA] rounded-full" />
-        <div className="h-3 w-16 bg-[#FCE2EA] rounded-full" />
-      </div>
-      <div className="flex flex-col items-end gap-2.5 shrink-0">
-        <div className="w-5 h-5 rounded-full bg-[#FCE2EA]" />
-        <div className="h-3.5 w-16 bg-[#FCE2EA] rounded-full" />
-      </div>
-    </div>
-  );
-}
-
-function formatServiceDurationBadge(mins: number): string {
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  if (h > 0 && m > 0) return `${h}h ${m}m`;
-  if (h > 0) return `${h} hr${h > 1 ? 's' : ''}`;
-  return `${m} min`;
-}
-
-function ServiceSelectionCard({
-  service,
-  isSelected,
-  selectionOrder,
-  onSelect,
-}: {
-  service: Service;
-  isSelected: boolean;
-  selectionOrder?: number | null;
-  onSelect: () => void;
-  key?: React.Key;
-}) {
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 14, scale: 0.985 }}
-      whileInView={{ opacity: 1, y: 0, scale: 1 }}
-      viewport={{ once: true, amount: 'some' }}
-      transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-      style={{ willChange: 'transform, opacity' }}
-      whileTap={{ scale: 0.99 }}
-      role="button"
-      tabIndex={0}
-      aria-pressed={isSelected}
-      onKeyDown={e => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
-      className={`
-        group flex flex-row items-center justify-between p-3.5 sm:p-4 gap-3.5 cursor-pointer transition-[background-color,border-color,box-shadow] duration-200 rounded-xl sm:rounded-2xl border relative overflow-hidden
-        ${isSelected
-          ? 'bg-[#FFF5F8] border-[#C4466F] shadow-luxury'
-          : 'bg-white/95 border-[#F0D5DE] hover:bg-white hover:border-[#C4466F]/70 hover:shadow-soft'}
-      `}
-      onClick={onSelect}
-    >
-      <div className="flex-1 min-w-0 space-y-1">
-        <div className="flex items-center gap-2 flex-wrap">
-          <h3 className="font-sans font-bold text-[15px] sm:text-[16px] text-[#231F1D] leading-snug">{service.name}</h3>
-          {selectionOrder && (
-            <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold tracking-wider uppercase text-white shadow-2xs ${selectionOrder === 1 ? 'bg-[#C4466F]' : 'bg-[#231F1D]'}`}>
-              {selectionOrder === 1 ? '1st Service' : '2nd Service'}
-            </span>
-          )}
-        </div>
-        <p className="text-[11px] font-medium text-[#523E46]">
-          {formatServiceDurationBadge(service.duration)}
-        </p>
-      </div>
-      <div className="flex flex-col items-end justify-between gap-2.5 shrink-0">
-        <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all ${isSelected ? 'border-[#C4466F] bg-[#C4466F] scale-105 shadow-2xs' : 'border-[#EAD3DA] bg-white group-hover:border-[#C4466F]'}`}>
-          {isSelected && <Check size={11} strokeWidth={3} className="text-white" />}
-        </div>
-        <p className="font-extrabold text-sm text-[#231F1D] tracking-tight">{formatPrice(service.price, service.priceMax)}</p>
-      </div>
-    </motion.div>
-  );
-}
+});
 
 
 function DateScroller({ selectedDate, onDateSelect }: { selectedDate: string, onDateSelect: (d: string) => void }) {
