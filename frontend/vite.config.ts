@@ -66,6 +66,21 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('/node_modules/motion/') || normalized.includes('/node_modules/framer-motion/')) {
+            return 'vendor-motion';
+          }
+          if (normalized.includes('/node_modules/lucide-react/')) {
+            return 'vendor-lucide';
+          }
+        },
+      },
+    },
+  },
   server: {
     // Proxy all /api requests to the backend server during development.
     proxy: {

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { Phone, CheckCircle2, ArrowLeft, Shield, LayoutDashboard, Search, X, WifiOff, Bell, BellOff, User, CircleUserRound, Clock, Lock, Unlock, Volume2, Plus, Trash2, Key, ChevronRight, ArrowUpDown, Copy, Check, MessageCircle, LogOut, Calendar, AlertCircle, Scissors, Users, Settings, UserPlus, Eye, EyeOff, ChevronDown, Loader2, Sparkles, UserCheck } from 'lucide-react';
 import { Service, Booking, BookingStep, Attendant, UserMode, AttendantSession, MAX_SERVICES, MultiSlotOption } from './types';
@@ -6,19 +6,35 @@ import * as api from './api/client';
 import { InstallPrompt } from './components/InstallPrompt';
 import { NotificationPrompt } from './components/NotificationPrompt';
 import { NotificationCenter } from './components/NotificationCenter';
-import { NotificationsPage } from './components/NotificationsPage';
 import { useAdminPushNotifications } from './hooks/useAdminPushNotifications';
 import { useAttendantPushNotifications } from './hooks/useAttendantPushNotifications';
 import { useNotificationSound } from './hooks/useNotificationSound';
 import { playNotificationSound } from './utils/notificationSound';
 import { useTenant } from './hooks/useTenant';
-import { SalonDashboard } from './components/SalonDashboard';
-import { AdminPortal } from './components/AdminPortal';
-import { CustomerAccountModal } from './components/CustomerAccountModal';
 import { DateTimeSelectionScreen } from './components/DateTimeSelectionScreen';
-import { AdminView } from './components/admin/AdminView';
 import { BrandAppLoader } from './components/BrandAppLoader';
 import { getTodayDateString, formatDateInTimezone } from './utils/dateUtils';
+
+const NotificationsPage = lazy(() =>
+  import('./components/NotificationsPage').then(m => ({ default: m.NotificationsPage }))
+);
+const AdminPortal = lazy(() =>
+  import('./components/AdminPortal').then(m => ({ default: m.AdminPortal }))
+);
+const CustomerAccountModal = lazy(() =>
+  import('./components/CustomerAccountModal').then(m => ({ default: m.CustomerAccountModal }))
+);
+const AdminView = lazy(() =>
+  import('./components/admin/AdminView').then(m => ({ default: m.AdminView }))
+);
+
+function LazyViewFallback() {
+  return (
+    <div className="flex-1 flex items-center justify-center py-20">
+      <Loader2 size={24} className="animate-spin text-[#C4466F]" />
+    </div>
+  );
+}
 
 /** Formats a service price as a fixed price or a range.
  *  e.g. formatPrice(2000)        → "KES 2,000"
@@ -352,15 +368,27 @@ export default function App() {
     }
   }, [bookingRef, tenantLoading, clientInfo.phone]);
 
-  // Live polling for booking status updates when on confirmation screen
+  // Live polling for booking status updates when on confirmation screen (only while pending & tab visible)
   useEffect(() => {
-    if (activeStep !== 'confirmation' || !createdBooking?.reference) return;
+    if (
+      activeStep !== 'confirmation' ||
+      !createdBooking?.reference ||
+      createdBooking.status !== 'pending'
+    ) {
+      return;
+    }
 
     const bookingPhone = api.findStoredPhone(createdBooking.reference, clientInfo.phone);
     if (!bookingPhone) return;
 
     let isCancelled = false;
+    let inFlight = false;
+
     const checkBookingStatus = async () => {
+      if (isCancelled || inFlight) return;
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+
+      inFlight = true;
       try {
         const results = await api.lookupBookings({ reference: createdBooking.reference, phone: bookingPhone });
         if (!isCancelled && results && results.length > 0) {
@@ -378,31 +406,54 @@ export default function App() {
             if (latest.status === 'confirmed' && createdBooking.status === 'pending') {
               triggerToast('Your appointment has been confirmed!', 'success');
               try {
-                playNotificationSound('chime');
+                void playNotificationSound('chime');
               } catch { }
+            } else if (latest.status === 'cancelled' && createdBooking.status === 'pending') {
+              triggerToast('Your appointment request was cancelled.', 'error');
             }
           }
         }
       } catch {
         // Silently retry on next interval
+      } finally {
+        inFlight = false;
       }
     };
 
-    const interval = setInterval(checkBookingStatus, 4000);
+    const interval = setInterval(() => {
+      void checkBookingStatus();
+    }, 18_000);
 
-    const handleFocus = () => {
-      checkBookingStatus();
+    const handleVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void checkBookingStatus();
+      }
     };
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleFocus);
+
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'PUSH_NOTIFICATION_RECEIVED') {
+        void checkBookingStatus();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibleOrFocus);
+    document.addEventListener('visibilitychange', handleVisibleOrFocus);
+    window.addEventListener('online', handleVisibleOrFocus);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
 
     return () => {
       isCancelled = true;
       clearInterval(interval);
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleFocus);
+      window.removeEventListener('focus', handleVisibleOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
+      window.removeEventListener('online', handleVisibleOrFocus);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
     };
-  }, [activeStep, createdBooking?.reference, createdBooking?.status, createdBooking?.attendantId]);
+  }, [activeStep, createdBooking?.reference, createdBooking?.status, createdBooking?.attendantId, clientInfo.phone]);
 
   // Lookup Booking State (requires both reference and phone)
   const [lookupReference, setLookupReference] = useState('');
@@ -1354,18 +1405,22 @@ export default function App() {
           />
         )}
 
-        <CustomerAccountModal
-          isOpen={showCustomerAccountModal}
-          onClose={() => setShowCustomerAccountModal(false)}
-          clientInfo={clientInfo}
-          onUpdateClientInfo={info => setClientInfo(info)}
-          onViewBookingDetails={handleViewBookingDetails}
-          onRescheduleBooking={b => {
-            handleStartReschedule(b);
-            setActiveStep('lookup');
-          }}
-          formatPrice={formatPrice}
-        />
+        {showCustomerAccountModal && (
+          <Suspense fallback={null}>
+            <CustomerAccountModal
+              isOpen={showCustomerAccountModal}
+              onClose={() => setShowCustomerAccountModal(false)}
+              clientInfo={clientInfo}
+              onUpdateClientInfo={info => setClientInfo(info)}
+              onViewBookingDetails={handleViewBookingDetails}
+              onRescheduleBooking={b => {
+                handleStartReschedule(b);
+                setActiveStep('lookup');
+              }}
+              formatPrice={formatPrice}
+            />
+          </Suspense>
+        )}
 
         {/* ── Password Reset Overlay (when opened via email link) ── */}
         <AnimatePresence>
@@ -1577,56 +1632,62 @@ export default function App() {
 
         <main className="flex-1 flex flex-col">
           {viewMode === 'notifications' ? (
-            <NotificationsPage
-              token={userMode === 'owner' ? (ownerToken || undefined) : userMode === 'attendant' ? (attendantSession?.token || undefined) : undefined}
-              ownerPin={userMode === 'owner' ? ownerSessionPin : undefined}
-              selectedId={queryParams.get('id')}
-              salonName={tenant?.name}
-              backLabel={userMode === 'owner' ? 'Back to Admin' : userMode === 'attendant' ? 'Back to Schedule' : 'Back to Salon'}
-              onBack={() => {
-                if (userMode === 'owner') navigate('admin', tenantSlug || undefined);
-                else if (userMode === 'attendant') navigate('staff', tenantSlug || undefined);
-                else navigate('customer', tenantSlug || undefined);
-              }}
-              onNavigate={handleNotificationNavigate}
-            />
-          ) : viewMode === 'admin' ? (
-            ownerToken ? (
-              <AdminView bookings={bookings} ownerPin={ownerSessionPin} ownerToken={ownerToken} triggerToast={triggerToast} />
-            ) : (
-              <AdminPortal
-                initialTab="owner"
-                onOwnerLoginSuccess={(token, t) => {
-                  setOwnerToken(token);
-                  setTenant(t);
-                  setUserMode('owner');
-                  navigate('admin', t.slug);
+            <Suspense fallback={<LazyViewFallback />}>
+              <NotificationsPage
+                token={userMode === 'owner' ? (ownerToken || undefined) : userMode === 'attendant' ? (attendantSession?.token || undefined) : undefined}
+                ownerPin={userMode === 'owner' ? ownerSessionPin : undefined}
+                selectedId={queryParams.get('id')}
+                salonName={tenant?.name}
+                backLabel={userMode === 'owner' ? 'Back to Admin' : userMode === 'attendant' ? 'Back to Schedule' : 'Back to Salon'}
+                onBack={() => {
+                  if (userMode === 'owner') navigate('admin', tenantSlug || undefined);
+                  else if (userMode === 'attendant') navigate('staff', tenantSlug || undefined);
+                  else navigate('customer', tenantSlug || undefined);
                 }}
-                onStaffLoginSuccess={(session) => {
-                  setAttendantSession(session);
-                  setUserMode('attendant');
-                  navigate('staff');
-                }}
+                onNavigate={handleNotificationNavigate}
               />
-            )
+            </Suspense>
+          ) : viewMode === 'admin' ? (
+            <Suspense fallback={<LazyViewFallback />}>
+              {ownerToken ? (
+                <AdminView bookings={bookings} ownerPin={ownerSessionPin} ownerToken={ownerToken} triggerToast={triggerToast} />
+              ) : (
+                <AdminPortal
+                  initialTab="owner"
+                  onOwnerLoginSuccess={(token, t) => {
+                    setOwnerToken(token);
+                    setTenant(t);
+                    setUserMode('owner');
+                    navigate('admin', t.slug);
+                  }}
+                  onStaffLoginSuccess={(session) => {
+                    setAttendantSession(session);
+                    setUserMode('attendant');
+                    navigate('staff');
+                  }}
+                />
+              )}
+            </Suspense>
           ) : viewMode === 'staff' ? (
             attendantSession ? (
               <AttendantView session={attendantSession} />
             ) : (
-              <AdminPortal
-                initialTab="staff"
-                onOwnerLoginSuccess={(token, t) => {
-                  setOwnerToken(token);
-                  setTenant(t);
-                  setUserMode('owner');
-                  navigate('admin', t.slug);
-                }}
-                onStaffLoginSuccess={(session) => {
-                  setAttendantSession(session);
-                  setUserMode('attendant');
-                  navigate('staff');
-                }}
-              />
+              <Suspense fallback={<LazyViewFallback />}>
+                <AdminPortal
+                  initialTab="staff"
+                  onOwnerLoginSuccess={(token, t) => {
+                    setOwnerToken(token);
+                    setTenant(t);
+                    setUserMode('owner');
+                    navigate('admin', t.slug);
+                  }}
+                  onStaffLoginSuccess={(session) => {
+                    setAttendantSession(session);
+                    setUserMode('attendant');
+                    navigate('staff');
+                  }}
+                />
+              </Suspense>
             )
           ) : (
             <div className="flex-1 flex flex-col">
