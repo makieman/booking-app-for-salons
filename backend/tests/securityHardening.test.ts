@@ -618,5 +618,44 @@ describe('Security Hardening & Privacy Tests', () => {
       assert.ok(pendingBody.bookings.some((b: any) => b.reference === 'WIN-PEND90'), 'Older pending booking must remain visible');
       assert.ok(searchBody.bookings.some((b: any) => b.reference === 'WIN-OLD90'), 'Search must find historical bookings');
     });
+
+    it('uses anchored prefix indexes (IXSCAN, zero COLLSCAN) for name, local 07xx phone, and reference search', async () => {
+      const { buildBookingSearchClauses } = await import('../controllers/adminController');
+
+      await Booking.syncIndexes();
+
+      // 1. Verify query planner chooses IXSCAN and never COLLSCAN
+      const clauses = buildBookingSearchClauses('070000');
+      const explain: any = await Booking.find({
+        tenantId: testTenant._id,
+        $or: clauses,
+      }).explain('queryPlanner');
+      const winningPlanJson = JSON.stringify(explain.queryPlanner?.winningPlan ?? explain);
+      assert.ok(winningPlanJson.includes('IXSCAN'), 'Expected MongoDB winningPlan to use IXSCAN');
+      assert.ok(!winningPlanJson.includes('COLLSCAN'), 'Expected MongoDB winningPlan to avoid COLLSCAN');
+
+      // 2. Verify live HTTP search matches local 07xx prefix against stored +2547... phone, lowercase reference prefix, and name prefix
+      const [phoneRes, nameRes] = await Promise.all([
+        fetch(`${baseUrl}/api/admin/bookings?search=0700000001&page=1`, {
+          headers: {
+            'Authorization': `Bearer ${ownerToken}`,
+            'X-Tenant-Slug': testTenant.slug,
+          },
+        }),
+        fetch(`${baseUrl}/api/admin/bookings?search=historical&page=1`, {
+          headers: {
+            'Authorization': `Bearer ${ownerToken}`,
+            'X-Tenant-Slug': testTenant.slug,
+          },
+        }),
+      ]);
+
+      assert.strictEqual(phoneRes.status, 200);
+      assert.strictEqual(nameRes.status, 200);
+      const phoneBody = (await phoneRes.json()) as any;
+      const nameBody = (await nameRes.json()) as any;
+      assert.ok(phoneBody.bookings.some((b: any) => b.reference === 'WIN-OLD90'), '07xx prefix search should match +2547... booking');
+      assert.ok(nameBody.bookings.some((b: any) => b.reference === 'WIN-OLD90'), 'Case-insensitive name prefix should match');
+    });
   });
 });

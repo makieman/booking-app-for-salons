@@ -22,6 +22,51 @@ import {
 import { generateUniqueBookingReference } from './bookingController';
 
 /**
+ * Builds anchored (`^...`) search clauses across customerName, reference, and phone
+ * so MongoDB can satisfy admin booking searches via compound `{ tenantId, ... }` B-tree indexes
+ * instead of scanning every booking document for the tenant.
+ */
+export function buildBookingSearchClauses(rawSearch: string): Array<Record<string, unknown>> {
+  const trimmed = rawSearch.trim().slice(0, 100);
+  if (!trimmed) return [];
+
+  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = escapeRegex(trimmed);
+  const upperEscaped = escapeRegex(trimmed.toUpperCase());
+
+  const clauses: Array<Record<string, unknown>> = [
+    { customerName: new RegExp(`^${escaped}`, 'i') },
+    { reference: new RegExp(`^${upperEscaped}`) },
+  ];
+
+  if (!trimmed.toUpperCase().startsWith('LMN-') && /^[A-Za-z0-9]+$/.test(trimmed)) {
+    clauses.push({ reference: new RegExp(`^LMN-${upperEscaped}`) });
+  }
+
+  const compactPhone = trimmed.replace(/[\s\-()]/g, '');
+  if (/^\+?\d+$/.test(compactPhone)) {
+    const phonePrefixes = new Set<string>([compactPhone]);
+    if (compactPhone.startsWith('0') && compactPhone.length > 1) {
+      const rest = compactPhone.slice(1);
+      phonePrefixes.add(`+254${rest}`);
+      phonePrefixes.add(`254${rest}`);
+    } else if (compactPhone.startsWith('254')) {
+      phonePrefixes.add(`+${compactPhone}`);
+    } else if (/^[71]/.test(compactPhone)) {
+      phonePrefixes.add(`+254${compactPhone}`);
+      phonePrefixes.add(`0${compactPhone}`);
+    }
+    for (const prefix of phonePrefixes) {
+      clauses.push({ phone: new RegExp(`^${escapeRegex(prefix)}`) });
+    }
+  } else {
+    clauses.push({ phone: new RegExp(`^${escaped}`) });
+  }
+
+  return clauses;
+}
+
+/**
  * GET /api/admin/bookings
  * Returns all bookings for the resolved tenant with optional filters:
  * ?status=... ?attendantId=... ?date=... ?startDate=... ?endDate=... ?search=... ?page=... ?limit=...
@@ -58,13 +103,10 @@ export const getAdminBookings = async (req: Request, res: Response) => {
     }
 
     if (search && typeof search === 'string' && search.trim()) {
-      const escapedSearch = search.trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const searchRegex = new RegExp(escapedSearch, 'i');
-      query.$or = [
-        { customerName: searchRegex },
-        { phone: searchRegex },
-        { reference: searchRegex },
-      ];
+      const clauses = buildBookingSearchClauses(search);
+      if (clauses.length > 0) {
+        query.$or = clauses;
+      }
     }
 
     // Optional pagination (default page size: 30)
