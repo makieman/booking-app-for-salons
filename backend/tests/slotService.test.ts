@@ -13,6 +13,7 @@ import Booking from '../models/Booking';
 import Attendant from '../models/Attendant';
 import { createBooking } from '../controllers/bookingController';
 import { createAdminBooking } from '../controllers/adminController';
+import { getAnyAvailability, getMultiAvailability, getMonthAvailability } from '../controllers/availabilityController';
 
 function createMockReqRes(body: any, tenant: any) {
   const req: any = {
@@ -474,6 +475,259 @@ describe('slotService & enforcement tests', () => {
       Booking.findOne = origFindOneBooking;
       Booking.prototype.save = origSaveBooking;
       Booking.prototype.populate = origPopulateBooking;
+    }
+  });
+
+  it('9. getAnyAvailability runs one batched Booking.find query across multiple stylists', async () => {
+    const origFindOneService = Service.findOne;
+    const origFindAttendant = Attendant.find;
+    const origFindBooking = Booking.find;
+
+    try {
+      const futureDt = DateTime.now().setZone('Africa/Nairobi').plus({ days: 7 });
+      const futureDate = futureDt.toISODate()!;
+      const schedule = [{ dayOfWeek: futureDt.weekday, isWorkingDay: true, start: '09:00', end: '18:00', breaks: [] }];
+
+      const stylist1Id = new mongoose.Types.ObjectId();
+      const stylist2Id = new mongoose.Types.ObjectId();
+      const stylist3Id = new mongoose.Types.ObjectId();
+
+      const mockAttendants = [
+        { _id: stylist1Id, name: 'Stylist One', schedule, daysOff: [], timeOff: [] },
+        { _id: stylist2Id, name: 'Stylist Two', schedule, daysOff: [], timeOff: [] },
+        { _id: stylist3Id, name: 'Stylist Three', schedule, daysOff: [], timeOff: [] },
+      ];
+
+      (Service.findOne as any) = () => ({
+        lean: async () => ({
+          _id: new mongoose.Types.ObjectId(),
+          name: 'Retightening',
+          duration: 60,
+          price: 2000,
+          bufferAfterMinutes: 0,
+          canExceedClosingTime: false,
+        }),
+      });
+
+      (Attendant.find as any) = () => ({
+        select: () => ({
+          lean: async () => mockAttendants,
+        }),
+      });
+
+      let bookingFindCallCount = 0;
+      let capturedQuery: any = null;
+      (Booking.find as any) = (query: any) => {
+        bookingFindCallCount += 1;
+        capturedQuery = query;
+        return {
+          lean: async () => [
+            {
+              attendantId: stylist1Id,
+              date: futureDate,
+              startTime: '10:00',
+              endTime: '11:00',
+              bufferMinutes: 0,
+              status: 'confirmed',
+            },
+          ],
+        };
+      };
+
+      const { req, res, getStatus, getData } = createMockReqRes({}, sampleTenant);
+      req.query = { date: futureDate, serviceId: new mongoose.Types.ObjectId().toString() };
+
+      await getAnyAvailability(req, res);
+
+      assert.equal(getStatus(), 200);
+      assert.equal(bookingFindCallCount, 1, 'Expected exactly one batched Booking.find call across all stylists');
+      assert.ok(Array.isArray(capturedQuery?.attendantId?.$in), 'Expected attendantId.$in query filter');
+      assert.equal(capturedQuery.attendantId.$in.length, 3);
+
+      const data = getData();
+      const s1 = data.attendantSlots.find((a: any) => a.attendantId === stylist1Id.toString());
+      const s2 = data.attendantSlots.find((a: any) => a.attendantId === stylist2Id.toString());
+      const s3 = data.attendantSlots.find((a: any) => a.attendantId === stylist3Id.toString());
+
+      assert.ok(!s1.slots.includes('10:00'), 'Stylist 1 should be blocked at 10:00');
+      assert.ok(s2.slots.includes('10:00'), 'Stylist 2 should be free at 10:00');
+      assert.ok(s3.slots.includes('10:00'), 'Stylist 3 should be free at 10:00');
+      assert.ok(data.slots.includes('10:00'), 'Combined slots should still include 10:00');
+    } finally {
+      Service.findOne = origFindOneService;
+      Attendant.find = origFindAttendant;
+      Booking.find = origFindBooking;
+    }
+  });
+
+  it('10. getMultiAvailability batches Service.find, Attendant.find, and Booking.find in parallel (no N+1)', async () => {
+    const origFindService = Service.find;
+    const origFindOneService = Service.findOne;
+    const origFindAttendant = Attendant.find;
+    const origFindOneAttendant = Attendant.findOne;
+    const origFindBooking = Booking.find;
+
+    try {
+      const futureDt = DateTime.now().setZone('Africa/Nairobi').plus({ days: 7 });
+      const futureDate = futureDt.toISODate()!;
+      const schedule = [{ dayOfWeek: futureDt.weekday, isWorkingDay: true, start: '09:00', end: '18:00', breaks: [] }];
+
+      const svc1Id = new mongoose.Types.ObjectId();
+      const svc2Id = new mongoose.Types.ObjectId();
+      const stylist1Id = new mongoose.Types.ObjectId();
+      const stylist2Id = new mongoose.Types.ObjectId();
+
+      let serviceFindCalls = 0;
+      let capturedServiceQuery: any = null;
+      (Service.find as any) = (q: any) => {
+        serviceFindCalls += 1;
+        capturedServiceQuery = q;
+        return {
+          lean: async () => [
+            { _id: svc1Id, name: 'Installation', duration: 60, bufferAfterMinutes: 0, canExceedClosingTime: false },
+            { _id: svc2Id, name: 'Styling', duration: 60, bufferAfterMinutes: 0, canExceedClosingTime: false },
+          ],
+        };
+      };
+      (Service.findOne as any) = () => {
+        throw new Error('N+1 Service.findOne should not be called');
+      };
+
+      let attendantFindCalls = 0;
+      (Attendant.find as any) = () => {
+        attendantFindCalls += 1;
+        return {
+          select: () => ({
+            lean: async () => [
+              { _id: stylist1Id, name: 'Stylist One', serviceIds: [svc1Id], schedule, daysOff: [], timeOff: [] },
+              { _id: stylist2Id, name: 'Stylist Two', serviceIds: [], schedule, daysOff: [], timeOff: [] },
+            ],
+          }),
+        };
+      };
+      (Attendant.findOne as any) = () => {
+        throw new Error('N+1 Attendant.findOne should not be called');
+      };
+
+      let bookingFindCalls = 0;
+      (Booking.find as any) = () => {
+        bookingFindCalls += 1;
+        return { lean: async () => [] };
+      };
+
+      const { req, res, getStatus, getData } = createMockReqRes(
+        {
+          date: futureDate,
+          items: [
+            { serviceId: svc1Id.toString(), attendantId: stylist1Id.toString() },
+            { serviceId: svc2Id.toString(), attendantId: null },
+          ],
+        },
+        sampleTenant
+      );
+
+      await getMultiAvailability(req, res);
+
+      assert.equal(getStatus(), 200);
+      assert.equal(serviceFindCalls, 1, 'Expected exactly one batched Service.find');
+      assert.equal(capturedServiceQuery?._id?.$in?.length, 2);
+      assert.equal(attendantFindCalls, 1, 'Expected exactly one Attendant.find');
+      assert.equal(bookingFindCalls, 1, 'Expected exactly one Booking.find');
+
+      const data = getData();
+      assert.ok(Array.isArray(data.slots) && data.slots.length > 0, 'Expected multi-service slots');
+      assert.ok(Array.isArray(data.options) && data.options.length > 0, 'Expected multi-service options');
+    } finally {
+      Service.find = origFindService;
+      Service.findOne = origFindOneService;
+      Attendant.find = origFindAttendant;
+      Attendant.findOne = origFindOneAttendant;
+      Booking.find = origFindBooking;
+    }
+  });
+
+  it('11. getMonthAvailability batches Service.find, Attendant.find, and Booking.find in parallel', async () => {
+    const origFindService = Service.find;
+    const origFindOneService = Service.findOne;
+    const origFindAttendant = Attendant.find;
+    const origFindOneAttendant = Attendant.findOne;
+    const origFindBooking = Booking.find;
+
+    try {
+      const nextMonthDt = DateTime.now().setZone('Africa/Nairobi').plus({ months: 1 });
+      const monthStr = nextMonthDt.toFormat('yyyy-MM');
+      const fullWeekSchedule = [1, 2, 3, 4, 5, 6, 7].map(dayOfWeek => ({
+        dayOfWeek,
+        isWorkingDay: true,
+        start: '09:00',
+        end: '18:00',
+        breaks: [],
+      }));
+
+      const svc1Id = new mongoose.Types.ObjectId();
+      const svc2Id = new mongoose.Types.ObjectId();
+      const stylistId = new mongoose.Types.ObjectId();
+
+      let serviceFindCalls = 0;
+      (Service.find as any) = () => {
+        serviceFindCalls += 1;
+        return {
+          lean: async () => [
+            { _id: svc1Id, name: 'Installation', duration: 60, bufferAfterMinutes: 0, canExceedClosingTime: false },
+            { _id: svc2Id, name: 'Styling', duration: 60, bufferAfterMinutes: 0, canExceedClosingTime: false },
+          ],
+        };
+      };
+      (Service.findOne as any) = () => {
+        throw new Error('N+1 Service.findOne should not be called');
+      };
+
+      let attendantFindCalls = 0;
+      (Attendant.find as any) = () => {
+        attendantFindCalls += 1;
+        return {
+          select: () => ({
+            lean: async () => [
+              { _id: stylistId, name: 'Stylist One', serviceIds: [svc1Id, svc2Id], schedule: fullWeekSchedule, daysOff: [], timeOff: [] },
+            ],
+          }),
+        };
+      };
+      (Attendant.findOne as any) = () => {
+        throw new Error('N+1 Attendant.findOne should not be called');
+      };
+
+      let bookingFindCalls = 0;
+      (Booking.find as any) = () => {
+        bookingFindCalls += 1;
+        return { lean: async () => [] };
+      };
+
+      const { req, res, getStatus, getData } = createMockReqRes({}, sampleTenant);
+      req.query = {
+        month: monthStr,
+        items: JSON.stringify([
+          { serviceId: svc1Id.toString(), attendantId: stylistId.toString() },
+          { serviceId: svc2Id.toString(), attendantId: null },
+        ]),
+      };
+
+      await getMonthAvailability(req, res);
+
+      assert.equal(getStatus(), 200);
+      assert.equal(serviceFindCalls, 1, 'Expected one batched Service.find');
+      assert.equal(attendantFindCalls, 1, 'Expected one batched Attendant.find');
+      assert.equal(bookingFindCalls, 1, 'Expected one batched Booking.find');
+
+      const data = getData();
+      const firstDayCount = data.counts?.[`${monthStr}-01`];
+      assert.ok(typeof firstDayCount === 'number' && firstDayCount > 0, 'Expected positive slot count on working day');
+    } finally {
+      Service.find = origFindService;
+      Service.findOne = origFindOneService;
+      Attendant.find = origFindAttendant;
+      Attendant.findOne = origFindOneAttendant;
+      Booking.find = origFindBooking;
     }
   });
 });

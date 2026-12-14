@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { DateTime } from 'luxon';
 import Service from '../models/Service';
-import Booking from '../models/Booking';
+import Booking, { type IBooking } from '../models/Booking';
 import Attendant from '../models/Attendant';
 import { generateAvailableSlots, generateMultiServiceSlots, MAX_SERVICES } from '../services/slotService';
 
@@ -72,7 +72,7 @@ export const getAnyAvailability = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Date and serviceId are required' });
     }
 
-    const service = await Service.findOne({ _id: serviceId as string, tenantId });
+    const service = await Service.findOne({ _id: serviceId as string, tenantId }).lean();
     if (!service) {
       return res.status(404).json({ error: 'Service not found' });
     }
@@ -81,7 +81,9 @@ export const getAnyAvailability = async (req: Request, res: Response) => {
       tenantId,
       isActive: true,
       serviceIds: serviceId as string,
-    }).select('_id name schedule daysOff timeOff');
+    })
+      .select('_id name schedule daysOff timeOff')
+      .lean();
 
     // If no attendants are specifically assigned to this service yet,
     // fallback to all active salon attendants so the service is immediately bookable
@@ -89,37 +91,51 @@ export const getAnyAvailability = async (req: Request, res: Response) => {
       attendants = await Attendant.find({
         tenantId,
         isActive: true,
-      }).select('_id name schedule daysOff timeOff');
+      })
+        .select('_id name schedule daysOff timeOff')
+        .lean();
     }
 
     if (attendants.length === 0) {
       return res.json({ slots: [], attendantSlots: [] });
     }
 
-    const attendantSlots = await Promise.all(
-      attendants.map(async attendant => {
-        const bookings = await Booking.find({
-          tenantId,
-          date: date as string,
-          attendantId: attendant._id,
-        });
-        const slots = generateAvailableSlots(
-          date as string,
-          service.duration,
-          bookings,
-          req.tenant!.workingHours,
-          {
-            bookingRules: req.tenant!.bookingRules,
-            attendant,
-            timezone: req.tenant!.timezone,
-            serviceBufferMinutes: service.bufferAfterMinutes,
-            canExceedClosingTime: service.canExceedClosingTime,
-            latestStartTime: service.latestStartTime,
-          }
-        );
-        return { attendantId: attendant._id.toString(), name: attendant.name, slots };
-      })
-    );
+    const attendantIds = attendants.map(a => a._id);
+    const dayBookings = await Booking.find({
+      tenantId,
+      date: date as string,
+      attendantId: { $in: attendantIds },
+      status: { $ne: 'cancelled' },
+    }).lean<IBooking[]>();
+
+    const bookingsByAttendant = new Map<string, IBooking[]>();
+    for (const booking of dayBookings) {
+      const key = booking.attendantId?.toString();
+      if (!key) continue;
+      const list = bookingsByAttendant.get(key);
+      if (list) list.push(booking);
+      else bookingsByAttendant.set(key, [booking]);
+    }
+
+    const attendantSlots = attendants.map(attendant => {
+      const attIdStr = attendant._id.toString();
+      const bookings = bookingsByAttendant.get(attIdStr) ?? [];
+      const slots = generateAvailableSlots(
+        date as string,
+        service.duration,
+        bookings,
+        req.tenant!.workingHours,
+        {
+          bookingRules: req.tenant!.bookingRules,
+          attendant: attendant as any,
+          timezone: req.tenant!.timezone,
+          serviceBufferMinutes: service.bufferAfterMinutes,
+          canExceedClosingTime: service.canExceedClosingTime,
+          latestStartTime: service.latestStartTime,
+        }
+      );
+      return { attendantId: attIdStr, name: attendant.name, slots };
+    });
 
     const allSlots = [...new Set(attendantSlots.flatMap(a => a.slots))].sort();
 
@@ -129,6 +145,26 @@ export const getAnyAvailability = async (req: Request, res: Response) => {
     res.status(500).json({ error: 'Failed to fetch availability' });
   }
 };
+
+/**
+ * Resolves qualified active attendants for a service from a preloaded tenant list,
+ * falling back to all active attendants when none are explicitly assigned.
+ */
+function getQualifiedAttendantsForService<
+  T extends { _id: any; name: string; serviceIds?: any[]; schedule?: any; daysOff?: any; timeOff?: any }
+>(activeAttendants: T[], serviceId: string) {
+  const matched = activeAttendants.filter(
+    a => Array.isArray(a.serviceIds) && a.serviceIds.some(id => id.toString() === serviceId)
+  );
+  const pool = matched.length > 0 ? matched : activeAttendants;
+  return pool.map(a => ({
+    _id: a._id.toString(),
+    name: a.name,
+    schedule: a.schedule,
+    daysOff: a.daysOff,
+    timeOff: a.timeOff,
+  }));
+}
 
 /**
  * GET or POST /api/availability/multi
@@ -158,40 +194,39 @@ export const getMultiAvailability = async (req: Request, res: Response) => {
       return res.status(400).json({ error: `Cannot book more than ${MAX_SERVICES} services in a single appointment` });
     }
 
-    // Resolve services and qualified attendants for each segment
-    const itemsInput = [];
     for (const item of items) {
       if (!item.serviceId) {
         return res.status(400).json({ error: 'serviceId is required for each item' });
       }
+    }
 
-      const service = await Service.findOne({ _id: item.serviceId, tenantId });
+    const serviceIds = [...new Set(items.map((item: any) => item.serviceId))];
+
+    const [services, activeAttendants, existingBookings] = await Promise.all([
+      Service.find({ _id: { $in: serviceIds }, tenantId }).lean(),
+      Attendant.find({ tenantId, isActive: true })
+        .select('_id name serviceIds schedule daysOff timeOff')
+        .lean(),
+      Booking.find({
+        tenantId,
+        date,
+        status: { $ne: 'cancelled' },
+      }).lean<IBooking[]>(),
+    ]);
+
+    const serviceMap = new Map(services.map(s => [s._id.toString(), s]));
+    const attendantIdSet = new Set(activeAttendants.map(a => a._id.toString()));
+
+    // Resolve services and qualified attendants for each segment in memory
+    const itemsInput = [];
+    for (const item of items) {
+      const service = serviceMap.get(item.serviceId);
       if (!service) {
         return res.status(404).json({ error: `Service not found: ${item.serviceId}` });
       }
 
-      // Check if requested attendant is valid
-      if (item.attendantId) {
-        const attendant = await Attendant.findOne({ _id: item.attendantId, tenantId, isActive: true });
-        if (!attendant) {
-          return res.status(404).json({ error: `Attendant not found or inactive: ${item.attendantId}` });
-        }
-      }
-
-      // Fetch all active qualified attendants for this service with schedules & days off
-      let qualified = await Attendant.find({
-        tenantId,
-        isActive: true,
-        serviceIds: item.serviceId,
-      }).select('_id name schedule daysOff timeOff');
-
-      // If no attendants are specifically assigned to this service yet,
-      // fallback to all active salon attendants so the service is immediately bookable
-      if (qualified.length === 0) {
-        qualified = await Attendant.find({
-          tenantId,
-          isActive: true,
-        }).select('_id name schedule daysOff timeOff');
+      if (item.attendantId && !attendantIdSet.has(item.attendantId)) {
+        return res.status(404).json({ error: `Attendant not found or inactive: ${item.attendantId}` });
       }
 
       itemsInput.push({
@@ -201,22 +236,9 @@ export const getMultiAvailability = async (req: Request, res: Response) => {
         bufferAfterMinutes: service.bufferAfterMinutes,
         canExceedClosingTime: service.canExceedClosingTime,
         latestStartTime: service.latestStartTime,
-        qualifiedAttendants: qualified.map(a => ({
-          _id: a._id.toString(),
-          name: a.name,
-          schedule: a.schedule,
-          daysOff: a.daysOff,
-          timeOff: a.timeOff,
-        })),
+        qualifiedAttendants: getQualifiedAttendantsForService(activeAttendants, item.serviceId),
       });
     }
-
-    // Existing bookings on that date for this tenant
-    const existingBookings = await Booking.find({
-      tenantId,
-      date,
-      status: { $ne: 'cancelled' },
-    });
 
     const multiOptions = generateMultiServiceSlots(
       date,
@@ -279,31 +301,37 @@ export const getMonthAvailability = async (req: Request, res: Response) => {
       return res.status(400).json({ error: `Cannot book more than ${MAX_SERVICES} services` });
     }
 
-    const itemsInput = [];
-    for (const item of items) {
-      if (!item.serviceId) continue;
-      const service = await Service.findOne({ _id: item.serviceId, tenantId });
-      if (!service) continue;
+    const validItems = items.filter(item => Boolean(item?.serviceId));
+    if (validItems.length === 0) {
+      return res.json({ counts: {} });
+    }
 
-      if (item.attendantId) {
-        const attendant = await Attendant.findOne({ _id: item.attendantId, tenantId, isActive: true });
-        if (!attendant) continue;
-      }
+    const serviceIds = [...new Set(validItems.map(item => item.serviceId))];
+    const firstOfMonth = DateTime.fromISO(`${month}-01`, { zone: tz });
+    const daysInMonth = firstOfMonth.daysInMonth || 30;
+    const startDate = `${month}-01`;
+    const endDate = `${month}-${String(daysInMonth).padStart(2, '0')}`;
 
-      let qualified = await Attendant.find({
+    const [services, activeAttendants, monthBookings] = await Promise.all([
+      Service.find({ _id: { $in: serviceIds }, tenantId }).lean(),
+      Attendant.find({ tenantId, isActive: true })
+        .select('_id name serviceIds schedule daysOff timeOff')
+        .lean(),
+      Booking.find({
         tenantId,
-        isActive: true,
-        serviceIds: item.serviceId,
-      }).select('_id name schedule daysOff timeOff');
+        date: { $gte: startDate, $lte: endDate },
+        status: { $ne: 'cancelled' },
+      }).lean<IBooking[]>(),
+    ]);
 
-      // If no attendants are specifically assigned to this service yet,
-      // fallback to all active salon attendants so the service is immediately bookable
-      if (qualified.length === 0) {
-        qualified = await Attendant.find({
-          tenantId,
-          isActive: true,
-        }).select('_id name schedule daysOff timeOff');
-      }
+    const serviceMap = new Map(services.map(s => [s._id.toString(), s]));
+    const attendantIdSet = new Set(activeAttendants.map(a => a._id.toString()));
+
+    const itemsInput = [];
+    for (const item of validItems) {
+      const service = serviceMap.get(item.serviceId);
+      if (!service) continue;
+      if (item.attendantId && !attendantIdSet.has(item.attendantId)) continue;
 
       itemsInput.push({
         serviceId: item.serviceId,
@@ -312,13 +340,7 @@ export const getMonthAvailability = async (req: Request, res: Response) => {
         bufferAfterMinutes: service.bufferAfterMinutes,
         canExceedClosingTime: service.canExceedClosingTime,
         latestStartTime: service.latestStartTime,
-        qualifiedAttendants: qualified.map(a => ({
-          _id: a._id.toString(),
-          name: a.name,
-          schedule: a.schedule,
-          daysOff: a.daysOff,
-          timeOff: a.timeOff,
-        })),
+        qualifiedAttendants: getQualifiedAttendantsForService(activeAttendants, item.serviceId),
       });
     }
 
@@ -326,18 +348,7 @@ export const getMonthAvailability = async (req: Request, res: Response) => {
       return res.json({ counts: {} });
     }
 
-    const firstOfMonth = DateTime.fromISO(`${month}-01`, { zone: tz });
-    const daysInMonth = firstOfMonth.daysInMonth || 30;
-    const startDate = `${month}-01`;
-    const endDate = `${month}-${String(daysInMonth).padStart(2, '0')}`;
-
-    const monthBookings = await Booking.find({
-      tenantId,
-      date: { $gte: startDate, $lte: endDate },
-      status: { $ne: 'cancelled' },
-    });
-
-    const bookingsByDate: Record<string, typeof monthBookings> = {};
+    const bookingsByDate: Record<string, IBooking[]> = {};
     for (const b of monthBookings) {
       if (!bookingsByDate[b.date]) bookingsByDate[b.date] = [];
       bookingsByDate[b.date].push(b);
