@@ -657,5 +657,31 @@ describe('Security Hardening & Privacy Tests', () => {
       assert.ok(phoneBody.bookings.some((b: any) => b.reference === 'WIN-OLD90'), '07xx prefix search should match +2547... booking');
       assert.ok(nameBody.bookings.some((b: any) => b.reference === 'WIN-OLD90'), 'Case-insensitive name prefix should match');
     });
+
+    it('drops redundant {tenantId,date} and {tenantId,date,status} indexes while serving prefix queries via {tenantId,date,status,reminderSentAt}', async () => {
+      const { dropRedundantBookingIndexes } = await import('../models/Booking');
+
+      await Booking.syncIndexes();
+      await dropRedundantBookingIndexes();
+
+      const indexes = await Booking.collection.indexes();
+      const names = indexes.map(i => i.name);
+
+      assert.ok(!names.includes('tenantId_1_date_1'), 'Redundant tenantId_1_date_1 index must be absent');
+      assert.ok(!names.includes('tenantId_1_date_1_status_1'), 'Redundant tenantId_1_date_1_status_1 index must be absent');
+      assert.ok(
+        names.includes('tenantId_1_date_1_status_1_reminderSentAt_1'),
+        'Covering compound index tenantId_1_date_1_status_1_reminderSentAt_1 must remain'
+      );
+
+      // Confirm { tenantId, date, status } still uses IXSCAN on the covering compound index
+      const explain: any = await Booking.find({
+        tenantId: testTenant._id,
+        date: '2026-12-20',
+        status: 'confirmed',
+      }).explain('queryPlanner');
+      const planJson = JSON.stringify(explain.queryPlanner?.winningPlan ?? explain);
+      assert.ok(planJson.includes('tenantId_1_date_1_status_1_reminderSentAt_1'));
+    });
   });
 });

@@ -77,9 +77,9 @@ const BookingSchema: Schema = new Schema(
 BookingSchema.index({ tenantId: 1, reference: 1, groupOrder: 1 }, { unique: true });
 
 // Performance indexes for common query patterns
-BookingSchema.index({ tenantId: 1, date: 1 });
+// Note: { tenantId: 1, date: 1 } and { tenantId: 1, date: 1, status: 1 } are intentionally omitted
+// because { tenantId: 1, date: 1, status: 1, reminderSentAt: 1 } covers both left-prefix patterns.
 BookingSchema.index({ tenantId: 1, status: 1 });
-BookingSchema.index({ tenantId: 1, date: 1, status: 1 });
 BookingSchema.index({ tenantId: 1, date: 1, status: 1, reminderSentAt: 1 });
 BookingSchema.index({ tenantId: 1, customerName: 1 });
 BookingSchema.index({ tenantId: 1, phone: 1 });
@@ -87,4 +87,31 @@ BookingSchema.index({ tenantId: 1, groupId: 1 });
 BookingSchema.index({ tenantId: 1, attendantId: 1, date: 1 });
 BookingSchema.index({ tenantId: 1, attendantId: 1, status: 1 });
 
-export default mongoose.model<IBooking>('Booking', BookingSchema);
+const Booking = mongoose.model<IBooking>('Booking', BookingSchema);
+
+const REDUNDANT_BOOKING_INDEXES = ['tenantId_1_date_1', 'tenantId_1_date_1_status_1'] as const;
+
+/**
+ * Idempotently drops redundant prefix indexes from existing MongoDB deployments
+ * that are already covered by `tenantId_1_date_1_status_1_reminderSentAt_1`.
+ */
+export async function dropRedundantBookingIndexes(): Promise<void> {
+  if (mongoose.connection.readyState !== 1) return;
+  try {
+    const existing = await Booking.collection.indexes();
+    const existingNames = new Set(existing.map(idx => idx.name));
+    for (const indexName of REDUNDANT_BOOKING_INDEXES) {
+      if (existingNames.has(indexName)) {
+        await Booking.collection.dropIndex(indexName);
+        console.log(`[Booking] Dropped redundant index "${indexName}"`);
+      }
+    }
+  } catch (err: any) {
+    // Code 26 = NamespaceNotFound (collection not created yet), Code 27 = IndexNotFound
+    if (err?.code !== 26 && err?.code !== 27) {
+      console.warn('[Booking] Could not inspect/drop redundant indexes:', err?.message || err);
+    }
+  }
+}
+
+export default Booking;

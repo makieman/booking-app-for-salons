@@ -35,6 +35,7 @@ import { verifyEmailConfig } from './services/emailService';
 
 import Tenant from './models/Tenant';
 import Attendant from './models/Attendant';
+import { dropRedundantBookingIndexes } from './models/Booking';
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 
@@ -280,8 +281,9 @@ async function startServer(): Promise<void> {
   // ── Safe Migrations & Production Verifications ────────────
   try {
     await migratePushSubscriptionIndexes();
+    await dropRedundantBookingIndexes();
   } catch (err) {
-    console.warn('[server] Warning: PushSubscription index migration failed:', err);
+    console.warn('[server] Warning: startup index migration failed:', err);
   }
   verifyEmailConfig();
 
